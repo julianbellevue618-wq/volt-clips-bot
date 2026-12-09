@@ -412,12 +412,12 @@ def build_short_packaging(hit: Dict) -> Tuple[str, str]:
     raw = re.sub(r"\s+", " ", hit["orig_title"]).strip()
     game_tag = "#" + re.sub(r"[^a-z0-9]", "", game.lower())
 
-    if 15 <= len(raw) <= 56 and raw.upper() != raw:
-        base_title = f"{raw} 💀 {game_tag} #shorts"
+    if 15 <= len(raw) <= 44 and raw.upper() != raw:
+        base_title = f"{raw} 💀 autofeed.ai #ad {game_tag} #shorts"
     else:
-        base_title = f"{creator_clean} Couldn't Believe What Happened in {game} 😭🔥 {game_tag} #shorts"
+        base_title = f"{creator_clean} Lost It Playing {game} 😭🔥 autofeed.ai #ad {game_tag} #shorts"
     if len(base_title) > 95:
-        base_title = base_title[:86].rstrip() + " #shorts"
+        base_title = base_title[:70].rstrip() + " autofeed.ai #ad #shorts"
 
     banner = f"{creator_clean.upper()} IN {game.upper()} ⚡"
     if len(banner) > 28:
