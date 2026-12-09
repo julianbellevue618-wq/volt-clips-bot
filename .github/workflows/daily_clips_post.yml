@@ -1,0 +1,76 @@
+name: Volt Clips — Viral Gaming Auto-Clipper
+
+on:
+  schedule:
+    # Peak Gaming Slot #1: 19:30 UTC = 1:30 PM Central Time
+    - cron: "30 19 * * *"
+    # Peak Gaming Slot #2: 23:30 UTC = 5:30 PM Central Time
+    - cron: "30 23 * * *"
+  workflow_dispatch:
+    inputs:
+      privacy_override:
+        description: "Upload privacy (public, unlisted, or private)"
+        required: false
+        default: "public"
+      force_research_now:
+        description: "Type 'true' to force-hunt 1M+ GTA 6 / Twitch / Kick hits & refill queue now"
+        required: false
+        default: "false"
+      skip_upload:
+        description: "Type 'true' to ONLY run Viral Finder into Google Sheets without uploading a video"
+        required: false
+        default: "false"
+
+jobs:
+  hunt-clip-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg, Node.js & Studio Fonts (Montserrat ExtraBold)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libass9 fontconfig fonts-dejavu-core fonts-liberation curl nodejs
+          sudo mkdir -p /usr/local/share/fonts/truetype/montserrat
+          sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
+            -o /usr/local/share/fonts/truetype/montserrat/Montserrat-ExtraBold.ttf || true
+          sudo fc-cache -f
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Hunt 1M+ Viral Gaming Videos (YouTube + Twitch + Kick) & Update Google Sheet
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
+          FORCE_REFILL: ${{ github.event.inputs.force_research_now || 'false' }}
+        run: |
+          python viral_finder.py
+
+      - name: Auto-Clip Peak Moment (or Post Motion Drop) & Upload to Volt Clips
+        if: ${{ github.event.inputs.skip_upload != 'true' }}
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
+          TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
+          DRIVE_MOTION_FOLDER_ID: "1cGve7iX0Qghq_escgalW47ncuR0NclXb"
+          DRIVE_RAW_FOLDER_ID: "17CuhJc9W-i2Z9YE4VJFMVEvYyU1W0zyX"
+          YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}
+        run: |
+          python clipper_bot.py
