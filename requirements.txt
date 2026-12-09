@@ -3,6 +3,7 @@ google-auth>=2.28.0
 google-auth-oauthlib>=1.2.0
 yt-dlp[default]>=2026.11.0
 faster-whisper>=1.0.3
+edge-tts>=6.1.12
 opencv-python-headless>=4.9.0.80
 Pillow>=10.2.0
 numpy>=1.26.0
