@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """
-Volt Clips — Automated 1080p Gaming Clipper, Motion Dropbox & YouTube Uploader ($0)
-- Priority #1: Posts finished .mp4 clips dropped into Google Drive '1_Motion_Finished_Clips'
-  (either referenced in Column L or auto-detected in the folder!).
-- Priority #2: Downloads the exact peak 30-42s viral window from YouTube (1M+ views), Twitch, or Kick,
-  detects corner streamer facecams via OpenCV for Pro Split-Stack (or Cinema Vertical Stack),
-  transcribes word-by-word captions locally via faster-whisper ('Montserrat ExtraBold'),
-  masters audio to -14 LUFS, and uploads strictly to Volt Clips (UCfo97L77951NionDDDr5ULg).
+Volt Clips V2 — Monetizable AI-Narrated Clipper, Auto-First-Comment & 8-Min Compilation Engine ($0)
+1. DAILY SHORTS MODE ('short'):
+   - Adds a 2.5-second '@DailyDoseOfGaming'-style AI Narrator Cold-Open Hook (edge-tts) over a
+     zoomed slow-mo teaser so every Short qualifies as transformative commentary for monetization!
+   - Auto-detects corner streamer facecams via OpenCV for Pro Split-Stack (or Cinema 9:16 Stack).
+   - Burns word-accurate faster-whisper Montserrat ExtraBold captions + -14 LUFS audio mastering.
+2. SUNDAY 8-MINUTE COMPILATION MODE ('compilation'):
+   - Builds an 8+ minute (>=495s) 16:9 1080p Top Countdown Video with narrated #N graphic cards
+     + custom 1280x720 thumbnail to unlock 4,000 Watch Hours & $4-$10/1k mid-roll ad payouts!
+3. AUTO-FIRST-COMMENT BOT:
+   - Automatically posts a high-reply debate question in the comments right after upload!
 """
 
+import asyncio
 import datetime as dt
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -22,18 +28,21 @@ from typing import Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import cv2
+import edge_tts
 import numpy as np
 from faster_whisper import WhisperModel
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from PIL import Image, ImageDraw, ImageFont
 
 SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo")
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
+RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
 TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
-DRIVE_MOTION_FOLDER_ID = os.environ.get("DRIVE_MOTION_FOLDER_ID", "1cGve7iX0Qghq_escgalW47ncuR0NclXb").strip()
-DRIVE_RAW_FOLDER_ID = os.environ.get("DRIVE_RAW_FOLDER_ID", "17CuhJc9W-i2Z9YE4VJFMVEvYyU1W0zyX").strip()
+DRIVE_MOTION_FOLDER_ID = os.environ.get("DRIVE_MOTION_FOLDER_ID", "").strip()
+RUN_MODE = os.environ.get("RUN_MODE", "short").strip().lower()
 
 YOUTUBE_PRIVACY = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
 if YOUTUBE_PRIVACY not in ("public", "unlisted", "private"):
@@ -43,14 +52,11 @@ LOCAL_TZ = ZoneInfo("America/Chicago")
 WORK_DIR = Path("work_clips")
 OUT_DIR = Path("output_clips")
 MONTSERRAT_TTF_URL = "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf"
+NARRATOR_VOICE = "en-US-BrianMultilingualNeural"
 
 WORKSPACE_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive.readonly",
-]
-YOUTUBE_SCOPES = [
-    "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/youtube.readonly",
 ]
 
 PROFANITY_MAP = {
@@ -73,7 +79,23 @@ PROFANITY_MAP = {
 HYPE_WORDS = {
     "WHAT", "NO", "WAY", "BRO", "CRAZY", "INSANE", "DEAD", "WAIT", "LOOK", "OMG",
     "POLICE", "RUN", "STOP", "WTF", "REAL", "MILLION", "GTA", "WIN", "CLUTCH", "HOW",
+    "WATCH", "HAPPENED", "SAFE", "SECONDS", "WRONG",
 }
+
+HOOK_TEMPLATES = [
+    "{creator} thought everything was fine in {game}, until this happened.",
+    "Watch how fast {game} caught {creator} completely off guard right here.",
+    "Nobody expected this {game} moment to go sideways so fast for {creator}.",
+    "Pay close attention to what happens to {creator} in the next few seconds.",
+    "{creator} made one tiny mistake in {game}, and instantly regretted it.",
+]
+
+DEBATE_COMMENTS = [
+    "Be honest — how would you react if this happened to you in {game}? 👇🔥",
+    "Rate this {game} moment from 1 to 10 in the comments! 👇⚡",
+    "Who is having the funniest {game} streams right now? Drop your pick below 👇🎮",
+    "Would you have survived this in {game} or hit reset immediately? 😂👇",
+]
 
 
 def build_creds(refresh_token: str, scopes: List[str]) -> Credentials:
@@ -117,84 +139,85 @@ def get_verified_youtube_client():
             if TARGET_CHANNEL_ID and actual_id != TARGET_CHANNEL_ID:
                 raise RuntimeError(
                     f"SAFETY LOCK TRIGGERED: Token belongs to '{actual_title}' ({actual_id}), "
-                    f"NOT Volt Clips ({TARGET_CHANNEL_ID})! Add YOUTUBE_REFRESH_TOKEN for Volt Clips in GitHub Secrets."
+                    f"NOT Volt Clips ({TARGET_CHANNEL_ID})!"
                 )
     except RuntimeError:
         raise
     except Exception as exc:
-        print(f"  [Channel verification note — youtube.upload-only token]: {exc}")
-
+        print(f"  [Channel check note]: {exc}")
     return yt
 
 
-def ensure_montserrat_font() -> Tuple[Path, str]:
+def ensure_montserrat_font() -> Tuple[Path, Path, str]:
     fonts_dir = WORK_DIR / "fonts"
     fonts_dir.mkdir(parents=True, exist_ok=True)
     ttf_path = fonts_dir / "Montserrat-ExtraBold.ttf"
     sys_path = Path("/usr/local/share/fonts/truetype/montserrat/Montserrat-ExtraBold.ttf")
     if sys_path.exists() and sys_path.stat().st_size > 50000:
         shutil.copy2(sys_path, ttf_path)
-        return fonts_dir, "Montserrat ExtraBold"
+        return fonts_dir, ttf_path, "Montserrat ExtraBold"
     if not ttf_path.exists():
         import urllib.request
         req = urllib.request.Request(MONTSERRAT_TTF_URL, headers={"User-Agent": "Mozilla/5.0"})
-        data = urllib.request.urlopen(req, timeout=15).read()
-        ttf_path.write_bytes(data)
-    return fonts_dir, "Montserrat ExtraBold"
+        ttf_path.write_bytes(urllib.request.urlopen(req, timeout=15).read())
+    return fonts_dir, ttf_path, "Montserrat ExtraBold"
 
 
-def download_drive_file(drive_svc, file_id: str, dest: Path) -> bool:
-    request = drive_svc.files().get_media(fileId=file_id)
-    with io.FileIO(str(dest), "wb") as fh:
-        downloader = MediaIoBaseDownload(fh, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-    return dest.exists() and dest.stat().st_size > 50_000
+def synthesize_tts_file(text: str, mp3_out: Path, rate: str = "+12%") -> float:
+    async def _run():
+        comm = edge_tts.Communicate(text, voice=NARRATOR_VOICE, rate=rate)
+        await comm.save(str(mp3_out))
+
+    asyncio.run(_run())
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(mp3_out)],
+        capture_output=True, text=True, timeout=10,
+    )
+    dur = float((json.loads(proc.stdout or "{}").get("format") or {}).get("duration") or 2.6)
+    return dur
 
 
-def find_drive_mp4_by_name(drive_svc, folder_id: str, filename: str) -> Optional[Dict]:
-    safe_name = filename.replace("'", "\\'")
-    q = f"'{folder_id}' in parents and name = '{safe_name}' and trashed = false"
-    res = drive_svc.files().list(q=q, fields="files(id,name,size)").execute()
-    files = res.get("files") or []
-    return files[0] if files else None
-
-
-def find_unposted_motion_drop(drive_svc, folder_id: str, already_posted_names: Set[str]) -> Optional[Dict]:
-    if not folder_id:
-        return None
-    q = f"'{folder_id}' in parents and mimeType contains 'video/' and trashed = false"
-    res = drive_svc.files().list(q=q, orderBy="createdTime asc", fields="files(id,name,size)").execute()
-    for f in res.get("files") or []:
-        if f["name"] not in already_posted_names:
-            return f
-    return None
-
-
-def probe_duration_and_size(video_path: Path) -> Tuple[float, int, int]:
+def probe_media_info(video_path: Path) -> Tuple[float, int, int, bool]:
     cmd = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height:format=duration",
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=codec_type,width,height:format=duration",
         "-of", "json", str(video_path),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     info = json.loads(proc.stdout or "{}")
-    streams = info.get("streams") or [{}]
-    w = int(streams[0].get("width") or 1920)
-    h = int(streams[0].get("height") or 1080)
-    dur = float((info.get("format") or {}).get("duration") or 30.0)
-    return dur, w, h
+    streams = info.get("streams") or []
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    w = int(v_stream.get("width") or 1920)
+    h = int(v_stream.get("height") or 1080)
+    dur = float((info.get("format") or {}).get("duration") or 28.0)
+    return dur, w, h, has_audio
 
 
-def download_source_clip(url: str, start_sec: int, end_sec: int, out_raw: Path) -> bool:
+def ensure_video_has_audio(video_path: Path) -> None:
+    dur, _, _, has_audio = probe_media_info(video_path)
+    if has_audio:
+        return
+    fixed = video_path.with_name(video_path.stem + "_with_aud.mp4")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={max(1.0, dur):.2f}",
+            "-c:v", "copy", "-c:a", "aac", "-shortest", str(fixed),
+        ],
+        capture_output=True, timeout=45,
+    )
+    if fixed.exists() and fixed.stat().st_size > 50_000:
+        shutil.move(str(fixed), str(video_path))
+
+
+def download_source_clip(url: str, start_sec: int, end_sec: int, out_raw: Path, max_len: int = 46) -> bool:
     node_bin = shutil.which("node") or "/usr/bin/node"
     js_args = ["--js-runtimes", f"node:{node_bin}"] if os.path.exists(node_bin) else []
-    clip_dur = max(18, min(48, end_sec - start_sec if end_sec > start_sec else 35))
+    clip_dur = max(14, min(max_len, end_sec - start_sec if end_sec > start_sec else 32))
+    is_direct_clip = ("/clip/" in url) or url.endswith(".m3u8") or ("clips.kick.com" in url)
 
-    is_direct_short_clip = ("/clip/" in url) or url.endswith(".m3u8") or ("clips.kick.com" in url)
-
-    if is_direct_short_clip:
+    if is_direct_clip:
         cmd = [
             "yt-dlp", *js_args,
             "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
@@ -204,10 +227,9 @@ def download_source_clip(url: str, start_sec: int, end_sec: int, out_raw: Path) 
             url,
         ]
     else:
-        sec_arg = f"*{start_sec}-{start_sec + clip_dur}"
         cmd = [
             "yt-dlp", *js_args,
-            "--download-sections", sec_arg,
+            "--download-sections", f"*{start_sec}-{start_sec + clip_dur}",
             "--force-keyframes-at-cuts",
             "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]/best",
             "--merge-output-format", "mp4",
@@ -216,33 +238,32 @@ def download_source_clip(url: str, start_sec: int, end_sec: int, out_raw: Path) 
             url,
         ]
 
-    print(f"Downloading clip segment from: {url}")
+    print(f"Downloading clip: {url}")
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if proc.returncode != 0 or not out_raw.exists() or out_raw.stat().st_size < 80_000:
-        print(f"  [Download warning]: {proc.stderr[-350:]}")
+    if proc.returncode != 0 or not out_raw.exists() or out_raw.stat().st_size < 60_000:
+        print(f"  [Download warning]: {proc.stderr[-300:]}")
         return False
 
-    dur, _, _ = probe_duration_and_size(out_raw)
-    if dur > 54.0:
-        trimmed = out_raw.with_name("trimmed_raw.mp4")
+    ensure_video_has_audio(out_raw)
+    dur, _, _, _ = probe_media_info(out_raw)
+    if dur > max_len + 4:
+        trimmed = out_raw.with_name(out_raw.stem + "_trim.mp4")
         subprocess.run(
-            ["ffmpeg", "-y", "-ss", "0", "-t", "45", "-i", str(out_raw), "-c", "copy", str(trimmed)],
+            ["ffmpeg", "-y", "-ss", "0", "-t", str(max_len), "-i", str(out_raw), "-c", "copy", str(trimmed)],
             capture_output=True, timeout=45,
         )
-        if trimmed.exists() and trimmed.stat().st_size > 80_000:
+        if trimmed.exists() and trimmed.stat().st_size > 60_000:
             shutil.move(str(trimmed), str(out_raw))
     return True
 
 
 def detect_corner_facecam(video_path: Path, width: int, height: int) -> Optional[Tuple[int, int, int, int]]:
-    """Checks 5 evenly spaced frames for a streamer webcam face in one of the 4 corners of a 16:9 video."""
     if width <= height:
         return None
     cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     if not os.path.exists(cascade_path):
         return None
     face_cascade = cv2.CascadeClassifier(cascade_path)
-
     cap = cv2.VideoCapture(str(video_path))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 90)
     corner_hits: List[Tuple[int, int, int, int]] = []
@@ -258,20 +279,16 @@ def detect_corner_facecam(video_path: Path, width: int, height: int) -> Optional
             cx = (fx + fw * 0.5) / width
             cy = (fy + fh * 0.5) / height
             rel_size = fw / width
-            # Streamer corner cam: small-to-medium face located near left or right edge
             if 0.04 <= rel_size <= 0.24 and (cx < 0.30 or cx > 0.70) and (cy < 0.42 or cy > 0.58):
                 corner_hits.append((fx, fy, fw, fh))
     cap.release()
 
     if len(corner_hits) < 2:
         return None
-
     med_x = int(np.median([c[0] for c in corner_hits]))
     med_y = int(np.median([c[1] for c in corner_hits]))
     med_w = int(np.median([c[2] for c in corner_hits]))
     med_h = int(np.median([c[3] for c in corner_hits]))
-
-    # Build a 1080:600 (~1.8:1) crop box centered on the streamer's facecam
     crop_h = min(height // 2, max(180, int(med_h * 2.5)))
     crop_w = min(width // 2, int(crop_h * (1080.0 / 600.0)))
     x0 = max(0, min(width - crop_w, med_x + med_w // 2 - crop_w // 2))
@@ -299,13 +316,22 @@ def escape_ass_text(txt: str) -> str:
     return txt.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def generate_whisper_ass_subtitles(
+def build_hook_sentence(creator: str, game: str, seed_num: int) -> str:
+    clean_creator = re.sub(r"[^A-Za-z0-9 ]", "", creator.lstrip("@")).strip() or "This streamer"
+    clean_game = re.sub(r"[^A-Za-z0-9 ]", "", game).strip() or "GTA 6"
+    tpl = HOOK_TEMPLATES[seed_num % len(HOOK_TEMPLATES)]
+    return tpl.format(creator=clean_creator, game=clean_game)
+
+
+def generate_combined_ass_subtitles(
     video_path: Path,
     ass_path: Path,
     font_family: str,
+    hook_text: str,
+    hook_dur: float,
     hook_banner: str,
     creator_handle: str,
-    clip_dur: float,
+    total_dur: float,
 ) -> None:
     wav_path = WORK_DIR / "speech_16k.wav"
     subprocess.run(
@@ -314,6 +340,15 @@ def generate_whisper_ass_subtitles(
     )
 
     words_timed: List[Tuple[float, float, str]] = []
+    # 1. Evenly timed captions for the 2.5s AI Narrator Cold-Open Hook (0 -> hook_dur)
+    hook_words = [w.upper() for w in hook_text.split() if w.strip()]
+    if hook_words and hook_dur > 0.5:
+        usable = max(0.8, hook_dur - 0.15)
+        step = usable / len(hook_words)
+        for i, hw in enumerate(hook_words):
+            words_timed.append((i * step, (i + 1) * step, hw))
+
+    # 2. Millisecond-accurate Whisper captions for the streamer clip (offset by +hook_dur!)
     if wav_path.exists() and wav_path.stat().st_size > 4000:
         try:
             model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
@@ -322,7 +357,7 @@ def generate_whisper_ass_subtitles(
                 for w in (seg.words or []):
                     clean = sanitize_caption_word(w.word)
                     if clean:
-                        words_timed.append((float(w.start), float(w.end), clean))
+                        words_timed.append((float(w.start) + hook_dur, float(w.end) + hook_dur, clean))
         except Exception as exc:
             print(f"  [Whisper note]: {exc}")
 
@@ -338,7 +373,7 @@ def generate_whisper_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: CapMain,{font_family},76,&H00FFFFFF,&H0000FFFF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,6.5,3.0,2,70,70,410,1",
+        f"Style: CapMain,{font_family},76,&H00FFFFFF,&H0000FFFF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,6.5,3.0,2,70,70,415,1",
         f"Style: TopHook,{font_family},50,&H0000EAFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,1,0,3,16.0,0.0,8,60,60,155,1",
         f"Style: CreditTag,{font_family},34,&H20FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,3.5,1.5,8,60,60,245,1",
         "",
@@ -347,19 +382,16 @@ def generate_whisper_ass_subtitles(
     ]
 
     if hook_banner:
-        hook_end = min(4.2, clip_dur)
         ass_lines.append(
-            f"Dialogue: 3,0:00:00.00,{format_ass_ts(hook_end)},TopHook,,0,0,0,,"
+            f"Dialogue: 3,0:00:00.00,{format_ass_ts(min(hook_dur + 2.5, total_dur))},TopHook,,0,0,0,,"
             f"{{\\fad(120,220)}}{escape_ass_text(hook_banner)}"
         )
-
     if creator_handle:
         ass_lines.append(
-            f"Dialogue: 2,0:00:00.00,{format_ass_ts(clip_dur)},CreditTag,,0,0,0,,"
+            f"Dialogue: 2,0:00:00.00,{format_ass_ts(total_dur)},CreditTag,,0,0,0,,"
             f"Credit: {escape_ass_text(creator_handle)}"
         )
 
-    # Group words into punchy 2-3 word chunks with active-word Volt Yellow highlight
     idx = 0
     while idx < len(words_timed):
         chunk = words_timed[idx: idx + 2]
@@ -368,15 +400,18 @@ def generate_whisper_ass_subtitles(
         idx += len(chunk)
 
         c_start = chunk[0][0]
-        c_end = max(c_start + 0.22, chunk[-1][1])
+        c_end = max(c_start + 0.20, chunk[-1][1])
         if idx < len(words_timed):
             c_end = min(c_end, words_timed[idx][0])
 
+        is_hook_part = c_start < (hook_dur - 0.05)
         rendered_tokens = []
         for _, _, w_txt in chunk:
             bare = re.sub(r"[^A-Z0-9]", "", w_txt)
             if bare in HYPE_WORDS or "!" in w_txt or "?" in w_txt:
                 rendered_tokens.append(f"{{\\c&H0000EAFF&}}{escape_ass_text(w_txt)}{{\\c&H00FFFFFF&}}")
+            elif is_hook_part:
+                rendered_tokens.append(f"{{\\c&H00FFEA00&}}{escape_ass_text(w_txt)}{{\\c&H00FFFFFF&}}")
             else:
                 rendered_tokens.append(escape_ass_text(w_txt))
 
@@ -389,16 +424,30 @@ def generate_whisper_ass_subtitles(
     ass_path.write_text("\n".join(ass_lines), encoding="utf-8")
 
 
-def render_pro_gaming_short(
+def render_monetizable_short(
     raw_mp4: Path,
     final_mp4: Path,
     hook_banner: str,
     creator_handle: str,
+    game: str,
+    seed_num: int,
 ) -> bool:
-    dur, w, h = probe_duration_and_size(raw_mp4)
-    fonts_dir, font_family = ensure_montserrat_font()
-    ass_path = WORK_DIR / "captions.ass"
-    generate_whisper_ass_subtitles(raw_mp4, ass_path, font_family, hook_banner, creator_handle, dur)
+    dur, w, h, _ = probe_media_info(raw_mp4)
+    fonts_dir, _, font_family = ensure_montserrat_font()
+
+    # 1. Generate 2.5s @DailyDoseOfGaming AI Narrator Cold-Open Hook
+    hook_sentence = build_hook_sentence(creator_handle, game, seed_num)
+    hook_mp3 = WORK_DIR / f"hook_{seed_num}.mp3"
+    vo_dur = synthesize_tts_file(hook_sentence, hook_mp3, rate="+13%")
+    hook_dur = round(min(3.6, max(2.1, vo_dur + 0.16)), 2)
+    src_slice = round(min(max(0.8, dur * 0.4), hook_dur * 0.55), 2)
+    slow_factor = round(hook_dur / max(0.5, src_slice), 2)
+
+    # 2. Generate combined Narrator + Whisper ASS subtitles
+    ass_path = WORK_DIR / f"captions_{seed_num}.ass"
+    generate_combined_ass_subtitles(
+        raw_mp4, ass_path, font_family, hook_sentence, hook_dur, hook_banner, creator_handle, dur + hook_dur
+    )
 
     face_box = detect_corner_facecam(raw_mp4, w, h)
     ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
@@ -406,49 +455,316 @@ def render_pro_gaming_short(
     sub_filter = f"subtitles='{ass_esc}':fontsdir='{fdir_esc}'"
 
     if h > w:
-        # Source is already vertical 9:16
-        vf = f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{sub_filter}[vout]"
+        base_v = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1"
     elif face_box is not None:
         fx, fy, fw, fh = face_box
-        print(f"  Detected corner streamer facecam at ({fx},{fy},{fw}x{fh}) -> Using Pro Split-Stack!")
-        vf = (
+        base_v = (
             f"[0:v]split=2[cam_in][game_in];"
             f"[cam_in]crop={fw}:{fh}:{fx}:{fy},scale=1080:600:force_original_aspect_ratio=increase,crop=1080:600,"
             f"drawbox=x=0:y=594:w=1080:h=6:color=0x00EAFF@0.95:t=fill[top];"
             f"[game_in]scale=2348:1320:force_original_aspect_ratio=increase,crop=1080:1320[bot];"
-            f"[top][bot]vstack=inputs=2,fps=30,{sub_filter}[vout]"
+            f"[top][bot]vstack=inputs=2,fps=30,setsar=1"
         )
     else:
-        print("  Using Pro Cinema 9:16 Blurred-Backdrop + Sharp Action Stack!")
-        vf = (
-            f"[0:v]split=2[bg_in][fg_in];"
-            f"[bg_in]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
-            f"boxblur=28:4,eq=brightness=-0.22:saturation=1.25[bg];"
-            f"[fg_in]scale=1580:-2,crop=1080:min(ih\\,1320)[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,{sub_filter}[vout]"
+        base_v = (
+            "[0:v]split=2[bg_in][fg_in];"
+            "[bg_in]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+            "boxblur=28:4,eq=brightness=-0.22:saturation=1.25[bg];"
+            "[fg_in]scale=1580:-2,crop=1080:min(ih\\,1320)[fg];"
+            "[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1"
         )
 
+    vf_af = (
+        f"{base_v},split=2[v_for_hook][v_for_main];"
+        f"[v_for_hook]trim=0:{src_slice},setpts={slow_factor}*PTS,scale=1156:2055,crop=1080:1920,"
+        f"eq=contrast=1.08:saturation=1.15,trim=0:{hook_dur},setpts=PTS-STARTPTS,fps=30,setsar=1[vhook];"
+        f"[v_for_main]setpts=PTS-STARTPTS,fps=30,setsar=1[vmain];"
+        f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[a_raw_hook][a_raw_main];"
+        f"[a_raw_hook]atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=0.14[ahook_bg];"
+        f"[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={hook_dur},"
+        f"atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=1.40[ahook_vo];"
+        f"[ahook_bg][ahook_vo]amix=inputs=2:duration=first:dropout_transition=0,"
+        f"aformat=sample_fmts=fltp:channel_layouts=stereo[ahook];"
+        f"[a_raw_main]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,"
+        f"aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[amain];"
+        f"[vhook][ahook][vmain][amain]concat=n=2:v=1:a=1[vcat][aout];"
+        f"[vcat]{sub_filter}[vout]"
+    )
+
     cmd = [
-        "ffmpeg", "-y",
-        "-i", str(raw_mp4),
-        "-filter_complex", vf,
-        "-map", "[vout]",
-        "-map", "0:a?",
-        "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
-        "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "20",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-movflags", "+faststart",
+        "ffmpeg", "-y", "-i", str(raw_mp4), "-i", str(hook_mp3),
+        "-filter_complex", vf_af,
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(final_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=260)
     if proc.returncode != 0 or not final_mp4.exists() or final_mp4.stat().st_size < 100_000:
-        print(f"  [FFmpeg render error]: {proc.stderr[-400:]}")
+        print(f"  [FFmpeg Short render error]: {proc.stderr[-450:]}")
         return False
     return True
+
+
+def post_first_debate_comment(yt_svc, video_id: str, game: str) -> None:
+    comment_txt = random.choice(DEBATE_COMMENTS).format(game=game or "GTA 6")
+    try:
+        yt_svc.commentThreads().insert(
+            part="snippet",
+            body={
+                "snippet": {
+                    "videoId": video_id,
+                    "topLevelComment": {"snippet": {"textOriginal": comment_txt}},
+                }
+            },
+        ).execute()
+        print(f"  [Auto-Comment Posted!]: {comment_txt}")
+    except Exception as exc:
+        print(
+            f"  [Auto-Comment skipped — add 'youtube.force-ssl' scope in OAuth Playground to unlock comments]: {exc}"
+        )
+
+
+def draw_countdown_card_png(
+    dest_png: Path,
+    ttf_path: Path,
+    rank_num: int,
+    creator: str,
+    headline: str,
+    size: Tuple[int, int] = (1920, 1080),
+) -> None:
+    w, h = size
+    img = Image.new("RGB", (w, h), (9, 13, 24))
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([48, 48, w - 48, h - 48], outline=(0, 234, 255), width=8)
+    dr.rectangle([68, 68, w - 68, h - 68], outline=(124, 58, 237), width=4)
+
+    try:
+        f_big = ImageFont.truetype(str(ttf_path), int(h * 0.22))
+        f_med = ImageFont.truetype(str(ttf_path), int(h * 0.062))
+        f_sub = ImageFont.truetype(str(ttf_path), int(h * 0.042))
+    except Exception:
+        f_big = f_med = f_sub = ImageFont.load_default()
+
+    rank_str = f"#{rank_num}" if rank_num > 0 else "VOLT CLIPS ⚡"
+    dr.text((w // 2, int(h * 0.34)), rank_str, font=f_big, fill=(250, 204, 21), anchor="mm")
+    dr.text((w // 2, int(h * 0.58)), creator.upper()[:28], font=f_med, fill=(0, 234, 255), anchor="mm")
+    dr.text((w // 2, int(h * 0.72)), headline[:54].upper(), font=f_sub, fill=(248, 250, 252), anchor="mm")
+    img.save(dest_png)
+
+
+def run_sunday_compilation(sheets, yt_svc) -> None:
+    print("=== Building 8+ Minute 16:9 Monetizable Countdown Compilation ===")
+    _, ttf_path, _ = ensure_montserrat_font()
+
+    q_res = sheets.spreadsheets().values().get(
+        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N200"
+    ).execute()
+    r_res = sheets.spreadsheets().values().get(
+        spreadsheetId=SPREADSHEET_ID, range=f"{RADAR_TAB}!A2:I80"
+    ).execute()
+
+    candidates: List[Dict] = []
+    seen_urls: Set[str] = set()
+
+    for r in q_res.get("values", []):
+        while len(r) < 11:
+            r.append("")
+        u = r[4].strip()
+        if u and u not in seen_urls and ("twitch.tv" in u or "kick.com" in u):
+            seen_urls.add(u)
+            candidates.append({
+                "game": r[2].strip() or "GTA 6",
+                "url": u,
+                "creator": r[6].strip() or "@Streamer",
+                "start": int(re.sub(r"[^\d]", "", r[7]) or "0"),
+                "end": int(re.sub(r"[^\d]", "", r[8]) or "32"),
+                "title": re.sub(r"#\S+", "", r[9]).strip() or "Insane GTA 6 Moment",
+            })
+
+    for r in r_res.get("values", []):
+        while len(r) < 9:
+            r.append("")
+        u = r[8].strip()
+        if u and u not in seen_urls and ("twitch.tv" in u or "kick.com" in u):
+            seen_urls.add(u)
+            candidates.append({
+                "game": r[2].strip() or "GTA 6",
+                "url": u,
+                "creator": r[5].strip() or "@Streamer",
+                "start": 0,
+                "end": 32,
+                "title": r[7].strip() or "Viral Stream Reaction",
+            })
+
+    comp_dir = WORK_DIR / "compilation"
+    comp_dir.mkdir(parents=True, exist_ok=True)
+
+    downloaded: List[Tuple[Dict, Path, float]] = []
+    total_clip_secs = 0.0
+    for idx, cand in enumerate(candidates[:24]):
+        raw_p = comp_dir / f"raw_{idx:02d}.mp4"
+        if download_source_clip(cand["url"], cand["start"], cand["end"], raw_p, max_len=45):
+            cdur, _, _, _ = probe_media_info(raw_p)
+            downloaded.append((cand, raw_p, cdur))
+            total_clip_secs += (cdur + 4.5)
+            # Stop once we comfortably clear 8 minutes 20 seconds (500s) for YouTube mid-roll ads!
+            if total_clip_secs >= 505.0 and len(downloaded) >= 10:
+                break
+
+    if len(downloaded) < 4:
+        raise RuntimeError("Not enough downloadable clips available yet for full compilation.")
+
+    segments_list: List[Path] = []
+    # 1. Opening 10s Host Intro Segment
+    intro_png = comp_dir / "open_card.png"
+    draw_countdown_card_png(intro_png, ttf_path, 0, "TOP GTA 6 VIRAL MOMENTS", "WEEKLY STREAMER COUNTDOWN")
+    intro_mp3 = comp_dir / "open_vo.mp3"
+    synthesize_tts_file(
+        f"Welcome back to Volt Clips! Here are the top {len(downloaded)} craziest GTA 6 streamer moments of the week. "
+        "Watch all the way to number one, and comment which reaction made you laugh the hardest!",
+        intro_mp3, rate="+10%",
+    )
+    intro_seg = comp_dir / "seg_000_open.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loop", "1", "-i", str(intro_png), "-i", str(intro_mp3),
+            "-vf", "scale=1920:1080,fps=30,setsar=1,format=yuv420p",
+            "-af", "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+            "-c:a", "aac", "-b:a", "192k", "-shortest", str(intro_seg),
+        ],
+        check=True, capture_output=True, timeout=60,
+    )
+    segments_list.append(intro_seg)
+
+    # 2. Countdown Cards + Normalized 1920x1080 Clips (#N down to #1)
+    total_n = len(downloaded)
+    for i, (cand, raw_p, _) in enumerate(downloaded):
+        rank = total_n - i
+        c_png = comp_dir / f"card_{rank:02d}.png"
+        clean_creator = re.sub(r"[^A-Za-z0-9_ ]", "", cand["creator"].lstrip("@")).strip() or "Streamer"
+        draw_countdown_card_png(c_png, ttf_path, rank, f"@{clean_creator}", cand["title"])
+
+        c_mp3 = comp_dir / f"vo_{rank:02d}.mp3"
+        vo_line = (
+            f"Coming in at number {rank}, watch what happened on {clean_creator}'s GTA 6 stream."
+            if rank > 1
+            else f"And finally at number one, {clean_creator} delivered the wildest GTA 6 moment of the entire week."
+        )
+        synthesize_tts_file(vo_line, c_mp3, rate="+11%")
+
+        seg_card = comp_dir / f"seg_{i:02d}_a_card.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loop", "1", "-i", str(c_png), "-i", str(c_mp3),
+                "-vf", "scale=1920:1080,fps=30,setsar=1,format=yuv420p",
+                "-af", "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-c:a", "aac", "-b:a", "192k", "-shortest", str(seg_card),
+            ],
+            check=True, capture_output=True, timeout=60,
+        )
+        segments_list.append(seg_card)
+
+        seg_clip = comp_dir / f"seg_{i:02d}_b_clip.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(raw_p),
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
+                       "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,setsar=1,format=yuv420p",
+                "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,"
+                       "aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-c:a", "aac", "-b:a", "192k", str(seg_clip),
+            ],
+            check=True, capture_output=True, timeout=180,
+        )
+        segments_list.append(seg_clip)
+
+    # Ensure total compilation duration is strictly >= 490s (8m 10s+) for mid-roll monetization!
+    cur_total = sum(probe_media_info(p)[0] for p in segments_list)
+    if cur_total < 490.0:
+        outro_png = comp_dir / "outro_card.png"
+        draw_countdown_card_png(outro_png, ttf_path, 0, "SUBSCRIBE TO VOLT CLIPS", "NEW GTA 6 HIGHLIGHTS EVERY DAY!")
+        outro_mp3 = comp_dir / "outro_vo.mp3"
+        synthesize_tts_file(
+            "Thanks for watching this week's GTA 6 viral countdown on Volt Clips! "
+            "Make sure to hit subscribe and drop your favorite clip number down in the comments!",
+            outro_mp3, rate="+8%",
+        )
+        outro_seg = comp_dir / "seg_999_outro.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loop", "1", "-i", str(outro_png), "-i", str(outro_mp3),
+                "-vf", "scale=1920:1080,fps=30,setsar=1,format=yuv420p",
+                "-af", "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+                "-c:a", "aac", "-b:a", "192k", "-shortest", str(outro_seg),
+            ],
+            check=True, capture_output=True, timeout=60,
+        )
+        segments_list.append(outro_seg)
+        # Replay bonus top moments if still shy of 490s
+        idx_bonus = 0
+        while sum(probe_media_info(p)[0] for p in segments_list) < 492.0 and idx_bonus < len(downloaded):
+            segments_list.append(comp_dir / f"seg_{idx_bonus:02d}_b_clip.mp4")
+            idx_bonus += 1
+
+    concat_txt = comp_dir / "concat_list.txt"
+    concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in segments_list) + "\n", encoding="utf-8")
+    final_comp = OUT_DIR / "sunday_gta6_compilation.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(final_comp),
+        ],
+        check=True, capture_output=True, timeout=180,
+    )
+
+    comp_dur, _, _, _ = probe_media_info(final_comp)
+    print(f"Rendered 16:9 Compilation: {comp_dur / 60.0:.2f} minutes ({final_comp.stat().st_size // 1_000_000} MB)")
+
+    thumb_png = OUT_DIR / "comp_thumb.png"
+    draw_countdown_card_png(
+        thumb_png, ttf_path, total_n, "CRAZIEST GTA 6 MOMENTS", "STREAMER REACTIONS COUNTDOWN", size=(1280, 720)
+    )
+
+    week_str = dt.datetime.now(LOCAL_TZ).strftime("%b %d")
+    comp_title = f"Top {total_n} Craziest GTA 6 Streamer Moments of the Week ({week_str}) 🔥"
+    creators_credited = ", ".join(sorted({c["creator"] for c, _, _ in downloaded}))
+    body = {
+        "snippet": {
+            "title": comp_title[:98],
+            "description": (
+                f"{comp_title}\n\n"
+                f"Featuring commentary & highlights from: {creators_credited}\n\n"
+                "Which clip deserved the #1 spot this week? Let us know in the comments! ⚡\n\n"
+                "#gta6 #gaming #twitchclips #gamingmoments #voltclips"
+            ),
+            "tags": ["GTA 6", "GTA 6 funny moments", "GTA 6 streamer reactions", "gaming compilation", "Volt Clips"],
+            "categoryId": "20",
+        },
+        "status": {"privacyStatus": YOUTUBE_PRIVACY, "selfDeclaredMadeForKids": False},
+    }
+    media = MediaFileUpload(str(final_comp), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
+    req = yt_svc.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = None
+    while resp is None:
+        _, resp = req.next_chunk()
+    vid_id = resp["id"]
+    vid_url = f"https://www.youtube.com/watch?v={vid_id}"
+    print(f"Uploaded 8+ Min Compilation: {vid_url}")
+
+    try:
+        yt_svc.thumbnails().set(
+            videoId=vid_id, media_body=MediaFileUpload(str(thumb_png), mimetype="image/png")
+        ).execute()
+    except Exception as exc:
+        print(f"  [Thumbnail note — verify phone in YouTube Studio if skipped]: {exc}")
+
+    post_first_debate_comment(yt_svc, vid_id, "GTA 6")
 
 
 def upload_short_to_youtube(
@@ -458,7 +774,7 @@ def upload_short_to_youtube(
     game: str,
     creator: str,
     source_url: str,
-) -> str:
+) -> Tuple[str, str]:
     clean_title = title.strip()[:98]
     if "#shorts" not in clean_title.lower():
         clean_title = f"{clean_title[:90].rstrip()} #shorts"
@@ -471,7 +787,7 @@ def upload_short_to_youtube(
         f"🎮 Game: {game}",
         f"🔗 Source: {source_url}" if source_url.startswith("http") else "",
         "",
-        "Subscribe to Volt Clips for the craziest daily gaming moments & streamer reactions! ⚡",
+        "Subscribe to Volt Clips for daily narrated gaming highlights & weekly Top 10 countdowns! ⚡",
         "",
         f"#shorts #{game_tag} #gaming #gamingclips #viral #twitchclips",
     ]
@@ -482,10 +798,7 @@ def upload_short_to_youtube(
             "tags": [game, f"{game} clips", "gaming shorts", "streamer clips", "volt clips", "shorts"],
             "categoryId": "20",
         },
-        "status": {
-            "privacyStatus": YOUTUBE_PRIVACY,
-            "selfDeclaredMadeForKids": False,
-        },
+        "status": {"privacyStatus": YOUTUBE_PRIVACY, "selfDeclaredMadeForKids": False},
     }
     media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=4 * 1024 * 1024)
     req = yt_svc.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -493,102 +806,51 @@ def upload_short_to_youtube(
     while resp is None:
         _, resp = req.next_chunk()
     vid_id = resp["id"]
-    return f"https://www.youtube.com/shorts/{vid_id}"
+    return vid_id, f"https://www.youtube.com/shorts/{vid_id}"
 
 
 def main() -> None:
-    print("=== Volt Clips Auto-Clipper & Motion Uploader ===")
+    print(f"=== Volt Clips V2 Engine (Mode: {RUN_MODE}) ===")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     ws_creds = build_creds(os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip(), WORKSPACE_SCOPES)
     sheets = build("sheets", "v4", credentials=ws_creds, cache_discovery=False)
-    drive = build("drive", "v3", credentials=ws_creds, cache_discovery=False)
     yt = get_verified_youtube_client()
+
+    if RUN_MODE == "compilation":
+        run_sunday_compilation(sheets, yt)
+        return
 
     res = sheets.spreadsheets().values().get(
         spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N500"
     ).execute()
     rows = res.get("values", [])
 
-    posted_motion_files: Set[str] = set()
     ready_candidates: List[Tuple[int, List[str]]] = []
-
     for idx, r in enumerate(rows, start=2):
         while len(r) < 14:
             r.append("")
-        status = r[1].strip().lower()
-        if r[11].strip() and status == "posted":
-            posted_motion_files.add(r[11].strip())
-        if status == "ready":
+        if r[1].strip().lower() == "ready":
             ready_candidates.append((idx, r))
-
-    # Priority 0: Auto-detect any brand-new .mp4 dropped into 1_Motion_Finished_Clips even without a Sheet row!
-    listed_motion_files = {r[11].strip() for _, r in ready_candidates if r[11].strip()} | posted_motion_files
-    auto_drop = find_unposted_motion_drop(drive, DRIVE_MOTION_FOLDER_ID, listed_motion_files)
-    if auto_drop is not None:
-        print(f"Found new Motion clip in Drive folder: {auto_drop['name']}")
-        dest_mp4 = OUT_DIR / "motion_drop.mp4"
-        if download_drive_file(drive, auto_drop["id"], dest_mp4):
-            stem = Path(auto_drop["name"]).stem.replace("_", " ").replace("-", " ").strip()
-            auto_title = f"{stem[:72]} ⚡ #gta6 #gaming #shorts"
-            yt_url = upload_short_to_youtube(yt, dest_mp4, auto_title, "GTA 6", "@VoltClips", "Motion Studio")
-            now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
-            sheets.spreadsheets().values().append(
-                spreadsheetId=SPREADSHEET_ID,
-                range=f"{QUEUE_TAB}!A:N",
-                valueInputOption="USER_ENTERED",
-                insertDataOption="INSERT_ROWS",
-                body={"values": [[
-                    f"MOTION-{len(rows) + 1:03d}", "Posted", "GTA 6", "Motion_Drop",
-                    "Google Drive (1_Motion_Finished_Clips)", "Custom Motion Clip", "@VoltClips",
-                    "0", "35", auto_title, "", auto_drop["name"], yt_url, now_ct,
-                ]]},
-            ).execute()
-            print(f"Uploaded Motion Drop Short: {yt_url}")
-            return
 
     if not ready_candidates:
         print("No Ready rows in Clips_Queue right now.")
         return
 
-    # Prioritize rows that explicitly specify a custom Motion MP4 in Column L first
-    ready_candidates.sort(key=lambda item: (0 if item[1][11].strip() else 1, item[0]))
-
     for sheet_row_num, row in ready_candidates[:4]:
-        clip_id, _, game, platform, src_url, _, creator, start_s, end_s, title, hook, custom_mp4, _, _ = row[:14]
+        clip_id, _, game, _, src_url, _, creator, start_s, end_s, title, hook, _, _, _ = row[:14]
         game = game.strip() or "GTA 6"
         title = title.strip() or f"Insane {game} Moment ⚡ #gta6 #shorts"
         hook = hook.strip() or f"PEAK {game.upper()} ⚡"
         creator = creator.strip() or "@Gaming"
         final_mp4 = OUT_DIR / f"{clip_id}_final.mp4"
-
-        if custom_mp4.strip():
-            fmeta = find_drive_mp4_by_name(drive, DRIVE_MOTION_FOLDER_ID, custom_mp4.strip())
-            if fmeta and download_drive_file(drive, fmeta["id"], final_mp4):
-                yt_url = upload_short_to_youtube(yt, final_mp4, title, game, creator, "Motion Custom Clip")
-                now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
-                sheets.spreadsheets().values().update(
-                    spreadsheetId=SPREADSHEET_ID,
-                    range=f"{QUEUE_TAB}!B{sheet_row_num}",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": [["Posted"]]},
-                ).execute()
-                sheets.spreadsheets().values().update(
-                    spreadsheetId=SPREADSHEET_ID,
-                    range=f"{QUEUE_TAB}!M{sheet_row_num}:N{sheet_row_num}",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": [[yt_url, now_ct]]},
-                ).execute()
-                print(f"Uploaded Custom Motion Clip {clip_id}: {yt_url}")
-                return
-
         raw_mp4 = WORK_DIR / f"{clip_id}_raw.mp4"
+
         s_sec = int(re.sub(r"[^\d]", "", start_s) or "0")
-        e_sec = int(re.sub(r"[^\d]", "", end_s) or "36")
+        e_sec = int(re.sub(r"[^\d]", "", end_s) or "34")
 
         if not download_source_clip(src_url.strip(), s_sec, e_sec, raw_mp4):
-            print(f"  Marking row {sheet_row_num} ({clip_id}) as Skipped_Source and trying next Ready row...")
             sheets.spreadsheets().values().update(
                 spreadsheetId=SPREADSHEET_ID,
                 range=f"{QUEUE_TAB}!B{sheet_row_num}",
@@ -597,11 +859,12 @@ def main() -> None:
             ).execute()
             continue
 
-        if not render_pro_gaming_short(raw_mp4, final_mp4, hook, creator):
-            print(f"  Render failed on {clip_id}; trying next Ready row...")
+        if not render_monetizable_short(raw_mp4, final_mp4, hook, creator, game, sheet_row_num):
             continue
 
-        yt_url = upload_short_to_youtube(yt, final_mp4, title, game, creator, src_url.strip())
+        vid_id, yt_url = upload_short_to_youtube(yt, final_mp4, title, game, creator, src_url.strip())
+        post_first_debate_comment(yt, vid_id, game)
+
         now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
         sheets.spreadsheets().values().update(
             spreadsheetId=SPREADSHEET_ID,
@@ -615,7 +878,7 @@ def main() -> None:
             valueInputOption="USER_ENTERED",
             body={"values": [[yt_url, now_ct]]},
         ).execute()
-        print(f"SUCCESS! Uploaded {clip_id} to Volt Clips: {yt_url}")
+        print(f"SUCCESS! Uploaded AI-Narrated Short {clip_id}: {yt_url}")
         return
 
     raise RuntimeError("Could not download/render any of the top 4 Ready candidates.")
