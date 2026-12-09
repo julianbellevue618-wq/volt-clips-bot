@@ -41,6 +41,7 @@ SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oy
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
 TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
+DRIVE_CAMPAIGN_FOLDER_ID = os.environ.get("DRIVE_CAMPAIGN_FOLDER_ID", "1ZZwdIr4FcY0_tpuF0NFlkNVPY6xOriF6").strip()
 DRIVE_MOTION_FOLDER_ID = os.environ.get("DRIVE_MOTION_FOLDER_ID", "").strip()
 RUN_MODE = os.environ.get("RUN_MODE", "short").strip().lower()
 
@@ -424,6 +425,66 @@ def generate_combined_ass_subtitles(
     ass_path.write_text("\n".join(ass_lines), encoding="utf-8")
 
 
+def download_drive_item(drive_svc, file_id: str, dest: Path) -> None:
+    req = drive_svc.files().get_media(fileId=file_id)
+    with open(dest, "wb") as fh:
+        downloader = MediaIoBaseDownload(fh, req)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+
+def fetch_campaign_assets_from_drive(drive_svc) -> Tuple[Optional[Path], Optional[Path]]:
+    """Checks 4_AutoFeed_Campaign_Assets in Google Drive for official watermark + ending promo video."""
+    if not DRIVE_CAMPAIGN_FOLDER_ID:
+        return None, None
+    try:
+        res = drive_svc.files().list(
+            q=f"'{DRIVE_CAMPAIGN_FOLDER_ID}' in parents and trashed = false",
+            fields="files(id, name, mimeType)",
+            pageSize=25,
+        ).execute()
+        files = res.get("files") or []
+    except Exception as exc:
+        print(f"  [Campaign folder check note]: {exc}")
+        return None, None
+
+    if not files:
+        return None, None
+
+    camp_dir = WORK_DIR / "campaign_assets"
+    camp_dir.mkdir(parents=True, exist_ok=True)
+    wm_file = None
+    promo_file = None
+
+    for f in files:
+        fname = (f.get("name") or "").lower()
+        mime = (f.get("mimeType") or "").lower()
+        if "folder" in mime or fname.startswith("."):
+            continue
+        if mime.startswith("image/") or any(k in fname for k in ("watermark", "logo", "wm", "overlay")):
+            if wm_file is None:
+                wm_file = f
+        elif mime.startswith("video/") or fname.endswith((".mp4", ".mov", ".webm", ".mkv")):
+            if promo_file is None:
+                promo_file = f
+
+    wm_path: Optional[Path] = None
+    promo_path: Optional[Path] = None
+    if wm_file:
+        ext = Path(wm_file["name"]).suffix or ".png"
+        wm_path = camp_dir / f"official_watermark{ext}"
+        download_drive_item(drive_svc, wm_file["id"], wm_path)
+        print(f"  [Campaign Asset Loaded]: Official Watermark '{wm_file['name']}'")
+    if promo_file:
+        ext = Path(promo_file["name"]).suffix or ".mp4"
+        promo_path = camp_dir / f"official_promo_end{ext}"
+        download_drive_item(drive_svc, promo_file["id"], promo_path)
+        ensure_video_has_audio(promo_path)
+        print(f"  [Campaign Asset Loaded]: Official Ending Promo '{promo_file['name']}'")
+    return wm_path, promo_path
+
+
 def render_monetizable_short(
     raw_mp4: Path,
     final_mp4: Path,
@@ -431,6 +492,8 @@ def render_monetizable_short(
     creator_handle: str,
     game: str,
     seed_num: int,
+    watermark_path: Optional[Path] = None,
+    promo_end_path: Optional[Path] = None,
 ) -> bool:
     dur, w, h, _ = probe_media_info(raw_mp4)
     fonts_dir, _, font_family = ensure_montserrat_font()
@@ -442,11 +505,12 @@ def render_monetizable_short(
     hook_dur = round(min(3.6, max(2.1, vo_dur + 0.16)), 2)
     src_slice = round(min(max(0.8, dur * 0.4), hook_dur * 0.55), 2)
     slow_factor = round(hook_dur / max(0.5, src_slice), 2)
+    gta_total_dur = dur + hook_dur
 
-    # 2. Generate combined Narrator + Whisper ASS subtitles
+    # 2. Generate combined Narrator + Whisper ASS subtitles for the GTA 6 portion
     ass_path = WORK_DIR / f"captions_{seed_num}.ass"
     generate_combined_ass_subtitles(
-        raw_mp4, ass_path, font_family, hook_sentence, hook_dur, hook_banner, creator_handle, dur + hook_dur
+        raw_mp4, ass_path, font_family, hook_sentence, hook_dur, hook_banner, creator_handle, gta_total_dur
     )
 
     face_box = detect_corner_facecam(raw_mp4, w, h)
@@ -474,34 +538,64 @@ def render_monetizable_short(
             "[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1"
         )
 
-    vf_af = (
-        f"{base_v},split=2[v_for_hook][v_for_main];"
+    input_args = ["-i", str(raw_mp4), "-i", str(hook_mp3)]
+    next_in_idx = 2
+
+    vf_parts = [
+        f"{base_v},split=2[v_for_hook][v_for_main]",
         f"[v_for_hook]trim=0:{src_slice},setpts={slow_factor}*PTS,scale=1156:2055,crop=1080:1920,"
-        f"eq=contrast=1.08:saturation=1.15,trim=0:{hook_dur},setpts=PTS-STARTPTS,fps=30,setsar=1[vhook];"
-        f"[v_for_main]setpts=PTS-STARTPTS,fps=30,setsar=1[vmain];"
-        f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[a_raw_hook][a_raw_main];"
-        f"[a_raw_hook]atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=0.14[ahook_bg];"
+        f"eq=contrast=1.08:saturation=1.15,trim=0:{hook_dur},setpts=PTS-STARTPTS,fps=30,setsar=1[vhook]",
+        "[v_for_main]setpts=PTS-STARTPTS,fps=30,setsar=1[vmain]",
+        "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[a_raw_hook][a_raw_main]",
+        f"[a_raw_hook]atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=0.14[ahook_bg]",
         f"[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={hook_dur},"
-        f"atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=1.40[ahook_vo];"
-        f"[ahook_bg][ahook_vo]amix=inputs=2:duration=first:dropout_transition=0,"
-        f"aformat=sample_fmts=fltp:channel_layouts=stereo[ahook];"
-        f"[a_raw_main]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,"
-        f"aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[amain];"
-        f"[vhook][ahook][vmain][amain]concat=n=2:v=1:a=1[vcat][aout];"
-        f"[vcat]{sub_filter}[vout]"
-    )
+        f"atrim=0:{hook_dur},asetpts=PTS-STARTPTS,volume=1.40[ahook_vo]",
+        "[ahook_bg][ahook_vo]amix=inputs=2:duration=first:dropout_transition=0,"
+        "aformat=sample_fmts=fltp:channel_layouts=stereo[ahook]",
+        "[a_raw_main]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,"
+        "aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[amain]",
+        "[vhook][ahook][vmain][amain]concat=n=2:v=1:a=1[vcat][agta]",
+        f"[vcat]{sub_filter},fps=30,setsar=1[vgta_sub]",
+    ]
+
+    cur_v_label = "vgta_sub"
+    if watermark_path is not None and watermark_path.exists():
+        wm_is_vid = watermark_path.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv")
+        if wm_is_vid:
+            input_args += ["-stream_loop", "-1", "-t", f"{gta_total_dur + 1.0:.2f}", "-i", str(watermark_path)]
+        else:
+            input_args += ["-loop", "1", "-t", f"{gta_total_dur + 1.0:.2f}", "-i", str(watermark_path)]
+        vf_parts.append(f"[{next_in_idx}:v]scale=320:-1,format=rgba[wm]")
+        vf_parts.append(f"[{cur_v_label}][wm]overlay=(W-w)/2:295:shortest=1:format=auto,fps=30,setsar=1,format=yuv420p[vgta_wm]")
+        cur_v_label = "vgta_wm"
+        next_in_idx += 1
+
+    if promo_end_path is not None and promo_end_path.exists():
+        input_args += ["-i", str(promo_end_path)]
+        vf_parts.append(f"[{cur_v_label}]format=yuv420p,fps=30,setsar=1,setpts=PTS-STARTPTS[vgta_ready]")
+        vf_parts.append(
+            f"[{next_in_idx}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+            f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,fps=30,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[vpromo]"
+        )
+        vf_parts.append(
+            f"[{next_in_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[apromo]"
+        )
+        vf_parts.append("[vgta_ready][agta][vpromo][apromo]concat=n=2:v=1:a=1[vout][aout]")
+    else:
+        vf_parts.append(f"[{cur_v_label}]format=yuv420p[vout]")
+        vf_parts.append("[agta]anull[aout]")
 
     cmd = [
-        "ffmpeg", "-y", "-i", str(raw_mp4), "-i", str(hook_mp3),
-        "-filter_complex", vf_af,
+        "ffmpeg", "-y", *input_args,
+        "-filter_complex", ";".join(vf_parts),
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(final_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=260)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if proc.returncode != 0 or not final_mp4.exists() or final_mp4.stat().st_size < 100_000:
-        print(f"  [FFmpeg Short render error]: {proc.stderr[-450:]}")
+        print(f"  [FFmpeg Short render error]: {proc.stderr[-500:]}")
         return False
     return True
 
@@ -774,13 +868,27 @@ def upload_short_to_youtube(
     game: str,
     creator: str,
     source_url: str,
+    campaign_active: bool = False,
 ) -> Tuple[str, str]:
-    clean_title = title.strip()[:98]
-    if "#shorts" not in clean_title.lower():
-        clean_title = f"{clean_title[:90].rstrip()} #shorts"
+    clean_title = title.strip()
+    is_autofeed = campaign_active or ("autofeed.ai" in clean_title.lower())
+    if is_autofeed:
+        # Ensure mandatory 'autofeed.ai' and '#ad' appear clearly in the Short title/caption!
+        base_no_tags = re.sub(r"\s*#shorts\b", "", clean_title, flags=re.IGNORECASE).strip()
+        if "autofeed.ai" not in base_no_tags.lower():
+            base_no_tags = f"{base_no_tags[:64].rstrip()} autofeed.ai"
+        if "#ad" not in base_no_tags.lower():
+            base_no_tags = f"{base_no_tags[:78].rstrip()} #ad"
+        clean_title = f"{base_no_tags[:90].rstrip()} #shorts"
+    else:
+        clean_title = clean_title[:98]
+        if "#shorts" not in clean_title.lower():
+            clean_title = f"{clean_title[:90].rstrip()} #shorts"
 
     game_tag = re.sub(r"[^a-zA-Z0-9]", "", game).lower()
+    promo_top = "Check out https://autofeed.ai — autofeed.ai #ad" if is_autofeed else None
     desc_lines = [
+        promo_top,
         clean_title,
         "",
         f"🎥 Featured Creator: {creator or 'Gaming Highlight'}",
@@ -789,13 +897,14 @@ def upload_short_to_youtube(
         "",
         "Subscribe to Volt Clips for daily narrated gaming highlights & weekly Top 10 countdowns! ⚡",
         "",
-        f"#shorts #{game_tag} #gaming #gamingclips #viral #twitchclips",
+        f"#ad #{game_tag} #shorts #gaming #gamingclips #viral #twitchclips" if is_autofeed
+        else f"#shorts #{game_tag} #gaming #gamingclips #viral #twitchclips",
     ]
     body = {
         "snippet": {
             "title": clean_title,
             "description": "\n".join(line for line in desc_lines if line is not None).strip(),
-            "tags": [game, f"{game} clips", "gaming shorts", "streamer clips", "volt clips", "shorts"],
+            "tags": [game, f"{game} clips", "autofeed", "gaming shorts", "streamer clips", "volt clips", "shorts"],
             "categoryId": "20",
         },
         "status": {"privacyStatus": YOUTUBE_PRIVACY, "selfDeclaredMadeForKids": False},
@@ -816,11 +925,15 @@ def main() -> None:
 
     ws_creds = build_creds(os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip(), WORKSPACE_SCOPES)
     sheets = build("sheets", "v4", credentials=ws_creds, cache_discovery=False)
+    drive = build("drive", "v3", credentials=ws_creds, cache_discovery=False)
     yt = get_verified_youtube_client()
 
     if RUN_MODE == "compilation":
         run_sunday_compilation(sheets, yt)
         return
+
+    wm_path, promo_end_path = fetch_campaign_assets_from_drive(drive)
+    campaign_active = (wm_path is not None) or (promo_end_path is not None)
 
     res = sheets.spreadsheets().values().get(
         spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N500"
@@ -841,7 +954,7 @@ def main() -> None:
     for sheet_row_num, row in ready_candidates[:4]:
         clip_id, _, game, _, src_url, _, creator, start_s, end_s, title, hook, _, _, _ = row[:14]
         game = game.strip() or "GTA 6"
-        title = title.strip() or f"Insane {game} Moment ⚡ #gta6 #shorts"
+        title = title.strip() or f"Insane {game} Moment ⚡ autofeed.ai #ad #gta6 #shorts"
         hook = hook.strip() or f"PEAK {game.upper()} ⚡"
         creator = creator.strip() or "@Gaming"
         final_mp4 = OUT_DIR / f"{clip_id}_final.mp4"
@@ -859,10 +972,15 @@ def main() -> None:
             ).execute()
             continue
 
-        if not render_monetizable_short(raw_mp4, final_mp4, hook, creator, game, sheet_row_num):
+        if not render_monetizable_short(
+            raw_mp4, final_mp4, hook, creator, game, sheet_row_num,
+            watermark_path=wm_path, promo_end_path=promo_end_path,
+        ):
             continue
 
-        vid_id, yt_url = upload_short_to_youtube(yt, final_mp4, title, game, creator, src_url.strip())
+        vid_id, yt_url = upload_short_to_youtube(
+            yt, final_mp4, title, game, creator, src_url.strip(), campaign_active=campaign_active
+        )
         post_first_debate_comment(yt, vid_id, game)
 
         now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
