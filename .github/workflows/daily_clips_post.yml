@@ -63,7 +63,7 @@ jobs:
         run: |
           if [ -f viral_finder.py ]; then python viral_finder.py; else python .github/workflows/viral_finder.py; fi
 
-      - name: Auto-Clip Peak Moment (or Post Motion Drop) & Upload to Volt Clips
+      - name: Auto-Clip 1080p Peak Moment, Burn AI Captions & Upload to Volt Clips
         if: ${{ github.event.inputs.skip_upload != 'true' }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -72,8 +72,7 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
           TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
-          DRIVE_MOTION_FOLDER_ID: "1cGve7iX0Qghq_escgalW47ncuR0NclXb"
-          DRIVE_RAW_FOLDER_ID: "17CuhJc9W-i2Z9YE4VJFMVEvYyU1W0zyX"
+          DRIVE_MOTION_FOLDER_ID: ""
           YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}
         run: |
           if [ -f clipper_bot.py ]; then python clipper_bot.py; else python .github/workflows/clipper_bot.py; fi
