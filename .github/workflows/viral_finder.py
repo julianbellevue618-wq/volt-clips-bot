@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Volt Clips — Multi-Platform 1,000,000+ View Gaming Viral Hunter ($0, Keyless)
-- Hunts 1M+ view gaming videos on YouTube (with exact 'Most Replayed' crowd heatmap peaks),
-  plus viral VODs & streamer clips on Twitch (GQL) and Kick (v2 API).
-- Reads active games & view thresholds from 'Games_And_Rules' tab in Google Sheets.
-- Logs fresh multi-platform hits into 'Viral_Radar_Log' and auto-refills 'Clips_Queue'
-  with non-duplicate, family/YouTube-safe English hits whenever Ready rows drop low.
+Volt Clips V2 — Multi-Platform 1,000,000+ Viral Hunter + Auto-'Winner Cloner' ($0)
+- Hunts 1M+ view gaming videos on YouTube + viral Twitch & Kick clips.
+- AUTO-WINNER CLONER: Checks Volt Clips' live YouTube RSS feed daily; whenever a Short hits
+  >=2.5x your channel average views, automatically hunts 3 fresh sequel clips from that
+  winning streamer/topic and pushes them into 'Clips_Queue'!
+- Prioritizes cloud-reliable Twitch & Kick mega-streamer clips when auto-refilling GitHub queue.
 """
 
 import datetime as dt
@@ -13,10 +13,11 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
-import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
@@ -25,6 +26,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo")
+TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RULES_TAB = os.environ.get("RULES_TAB", "Games_And_Rules")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
@@ -42,7 +44,8 @@ TWITCH_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 
 UNSAFE_WORDS = (
     "strip", "nude", "naked", "nsfw", "18+", "21+", "onlyfans", "porn", "sex",
-    "prostitut", "topless", "gore", "casino", "gambling", "slots",
+    "prostitut", "topless", "gore", "casino", "gambling", "slots", "horny", "freaky",
+    "gyatt", "o0mg",
 )
 OFFICIAL_MUSIC_CHANNELS = (
     "rockstar games", "playstation", "xbox", "nintendo", "vevo",
@@ -68,7 +71,7 @@ def get_sheets_credentials() -> Credentials:
 
 
 def is_english_and_safe(title: str) -> bool:
-    if not title or len(title.strip()) < 4:
+    if not title or len(title.strip()) < 3:
         return False
     low = title.lower()
     if any(w in low for w in UNSAFE_WORDS):
@@ -108,32 +111,129 @@ def read_active_game_rules(sheets_svc) -> List[Dict]:
             "keywords": keywords,
             "min_yt_views": parse_int_clean(row[5], 1_000_000),
             "min_stream_reach": parse_int_clean(row[6], 1_000_000),
-            "clip_sec": max(24, min(48, parse_int_clean(row[7], 36))),
+            "clip_sec": max(24, min(46, parse_int_clean(row[7], 34))),
         })
     if not active:
         active.append({
             "game": "GTA 6",
             "twitch_game": "Grand Theft Auto VI",
             "kick_slug": "grand-theft-auto-vi",
-            "keywords": [
-                "GTA 6 gameplay moments",
-                "GTA 6 funny moments",
-                "GTA 6 reaction",
-                "GTA 6 police chase",
-                "GTA 6 secrets",
-            ],
+            "keywords": ["GTA 6 gameplay", "GTA 6 funny moments", "GTA 6 reaction", "GTA 6 police chase"],
             "min_yt_views": 1_000_000,
             "min_stream_reach": 1_000_000,
-            "clip_sec": 36,
+            "clip_sec": 34,
         })
     return active
 
 
-def get_node_js_arg() -> List[str]:
-    node_bin = shutil.which("node") or "/usr/bin/node"
-    if os.path.exists(node_bin):
-        return ["--js-runtimes", f"node:{node_bin}"]
-    return []
+def fetch_own_channel_videos(channel_id: str) -> List[Dict]:
+    if not channel_id:
+        return []
+    url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+    ns = {
+        "atom": "http://www.w3.org/2005/Atom",
+        "media": "http://search.yahoo.com/mrss/",
+        "yt": "http://www.youtube.com/xml/schemas/2015",
+    }
+    out: List[Dict] = []
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            root = ET.fromstring(resp.read())
+        for entry in root.findall("atom:entry", ns):
+            vid_id = (entry.findtext("yt:videoId", default="", namespaces=ns) or "").strip()
+            title = (entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
+            desc = (entry.findtext(".//media:description", default="", namespaces=ns) or "").strip()
+            st_el = entry.find(".//media:statistics", ns)
+            views = int(st_el.attrib.get("views", "0")) if st_el is not None else 0
+            out.append({"video_id": vid_id, "title": title, "desc": desc, "views": views})
+    except Exception as exc:
+        print(f"  [Own-channel RSS note]: {exc}")
+    return out
+
+
+def hunt_winner_clone_clips(
+    own_videos: List[Dict],
+    default_game: str,
+    existing_urls: Set[str],
+) -> List[Dict]:
+    """Detects any Short on Volt Clips getting >=2.5x median views and clones 3 fresh clips from that creator."""
+    if len(own_videos) < 3:
+        return []
+    view_list = [v["views"] for v in own_videos]
+    baseline = max(120.0, float(statistics.median(view_list)))
+    winners = [v for v in own_videos if v["views"] >= max(250, int(baseline * 2.5))]
+    if not winners:
+        return []
+
+    winners.sort(key=lambda x: x["views"], reverse=True)
+    top_win = winners[0]
+    m_creator = re.search(r"Featured Creator:\s*@?([A-Za-z0-9_]+)", top_win["desc"])
+    login_guess = (m_creator.group(1) if m_creator else "").lower()
+    if not login_guess:
+        for known in ("caseoh_", "ishowspeed", "kaicenat", "sypherpk", "nickeh30", "jasontheween", "ludwig"):
+            if known.rstrip("_") in top_win["title"].lower().replace(" ", ""):
+                login_guess = known
+                break
+    if not login_guess:
+        return []
+
+    print(f"  [WINNER CLONER]: '{top_win['title'][:48]}' hit {top_win['views']:,} views (baseline={int(baseline)}) -> Cloning @{login_guess}!")
+    query = {
+        "query": f"""
+        query {{
+          user(login: {json.dumps(login_guess)}) {{
+            displayName
+            followers {{ totalCount }}
+            clips(first: 25, criteria: {{ period: LAST_MONTH }}) {{
+              edges {{
+                node {{
+                  url title viewCount durationSeconds
+                  game {{ name }}
+                }}
+              }}
+            }}
+          }}
+        }}
+        """
+    }
+    headers = {"Client-ID": TWITCH_CLIENT_ID, "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+    clones: List[Dict] = []
+    try:
+        req = urllib.request.Request(TWITCH_GQL_URL, data=json.dumps(query).encode(), headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            u_node = ((json.loads(resp.read().decode()).get("data") or {}).get("user")) or {}
+        disp = u_node.get("displayName") or login_guess
+        fol = int(((u_node.get("followers") or {}).get("totalCount")) or 0)
+        for edge in ((u_node.get("clips") or {}).get("edges") or []):
+            n = edge.get("node") or {}
+            curl = (n.get("url") or "").strip()
+            title = (n.get("title") or "").strip()
+            gname = ((n.get("game") or {}).get("name") or "").lower()
+            if not curl or curl in existing_urls or not is_english_and_safe(title):
+                continue
+            if "grand theft auto" not in gname and default_game.lower() not in gname and gname != "":
+                continue
+            dur = min(45, max(14, int(n.get("durationSeconds") or 28)))
+            views = int(n.get("viewCount") or 0)
+            clones.append({
+                "platform": "Twitch (Winner Clone)",
+                "game": default_game,
+                "url": curl,
+                "views": views,
+                "views_display": f"{views:,} (Winner Clone @{disp})",
+                "reach_display": f"{fol:,} Followers",
+                "creator": f"@{disp}",
+                "start_sec": 0,
+                "end_sec": dur,
+                "peak_note": f"0s - {dur}s Winner Sequel",
+                "orig_title": title,
+            })
+            if len(clones) >= 3:
+                break
+    except Exception as exc:
+        print(f"  [Winner Cloner warning]: {exc}")
+    return clones
 
 
 def hunt_youtube_million_view_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
@@ -143,13 +243,12 @@ def hunt_youtube_million_view_hits(rule: Dict, existing_urls: Set[str]) -> List[
     seen_ids: Set[str] = set()
     shortlist: List[Dict] = []
 
-    for kw in rule["keywords"][:5]:
-        cmd = ["yt-dlp", "--flat-playlist", "-J", f"ytsearch22:{kw}"]
+    for kw in rule["keywords"][:4]:
+        cmd = ["yt-dlp", "--flat-playlist", "-J", f"ytsearch20:{kw}"]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=28)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
             data = json.loads(proc.stdout) if proc.stdout else {}
-        except Exception as exc:
-            print(f"  [YouTube search warning for '{kw}']: {exc}")
+        except Exception:
             continue
 
         for entry in data.get("entries") or []:
@@ -157,76 +256,32 @@ def hunt_youtube_million_view_hits(rule: Dict, existing_urls: Set[str]) -> List[
             if not vid or vid in seen_ids:
                 continue
             url = f"https://www.youtube.com/watch?v={vid}"
-            raw_url = entry.get("url") or ""
-            if url in existing_urls or "/shorts/" in raw_url:
+            if url in existing_urls or "/shorts/" in (entry.get("url") or ""):
                 continue
             views = int(entry.get("view_count") or 0)
             dur = int(entry.get("duration") or 0)
             title = (entry.get("title") or "").strip()
             channel = (entry.get("channel") or entry.get("uploader") or "Creator").strip()
-            if views < min_views or dur < 65 or dur > 7200:
-                continue
-            if not is_english_and_safe(title):
+            if views < min_views or dur < 65 or dur > 7200 or not is_english_and_safe(title):
                 continue
             if any(off in channel.lower() for off in OFFICIAL_MUSIC_CHANNELS):
                 continue
             seen_ids.add(vid)
             shortlist.append({
-                "id": vid,
-                "url": url,
-                "title": title,
-                "creator": "@" + re.sub(r"[^A-Za-z0-9_]", "", channel)[:22],
-                "views": views,
-                "duration": dur,
-            })
-
-    shortlist.sort(key=lambda x: x["views"], reverse=True)
-    verified: List[Dict] = []
-    js_args = get_node_js_arg()
-
-    for item in shortlist[:8]:
-        try:
-            cmd = ["yt-dlp", *js_args, "-J", "--no-playlist", item["url"]]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=28)
-            if proc.returncode != 0 or not proc.stdout:
-                continue
-            meta = json.loads(proc.stdout)
-            if int(meta.get("age_limit") or 0) > 0:
-                continue
-            dur = int(meta.get("duration") or item["duration"])
-            hm = meta.get("heatmap") or []
-            valid_bins = [
-                b for b in hm
-                if b.get("start_time", 0) >= 8 and b.get("end_time", 0) <= max(20, dur - 12)
-            ]
-            if valid_bins:
-                peak_bin = max(valid_bins, key=lambda b: b.get("value", 0.0))
-                peak_sec = int(peak_bin.get("start_time", 20))
-            else:
-                peak_sec = min(60, max(12, dur // 4))
-            start_s = max(0, peak_sec - 6)
-            end_s = min(dur, start_s + clip_len)
-            sub_count = meta.get("channel_follower_count") or 0
-            sub_label = f"{sub_count:,} Subs" if sub_count else "1M+ Viral Hit"
-            verified.append({
                 "platform": "YouTube",
                 "game": game,
-                "url": item["url"],
-                "views": int(meta.get("view_count") or item["views"]),
-                "views_display": f"{int(meta.get('view_count') or item['views']):,}",
-                "reach_display": sub_label,
-                "creator": item["creator"],
-                "start_sec": start_s,
-                "end_sec": end_s,
-                "peak_note": f"{start_s}s - {end_s}s (Peak {peak_sec}s)",
-                "orig_title": item["title"],
+                "url": url,
+                "views": views,
+                "views_display": f"{views:,}",
+                "reach_display": "1M+ YouTube Viral",
+                "creator": "@" + re.sub(r"[^A-Za-z0-9_]", "", channel)[:22],
+                "start_sec": 30,
+                "end_sec": 30 + clip_len,
+                "peak_note": f"30s - {30 + clip_len}s Viral Hit",
+                "orig_title": title,
             })
-            if len(verified) >= 5:
-                break
-        except Exception as exc:
-            print(f"  [YouTube metadata skip {item['id']}]: {exc}")
-
-    return verified
+    shortlist.sort(key=lambda x: x["views"], reverse=True)
+    return shortlist[:5]
 
 
 def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
@@ -239,15 +294,7 @@ def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
         "query": f"""
         query {{
           game(name: {json.dumps(tw_game)}) {{
-            videos(first: 15, sort: VIEWS, languages: ["en"]) {{
-              edges {{
-                node {{
-                  id title viewCount lengthSeconds
-                  owner {{ login displayName followers {{ totalCount }} }}
-                }}
-              }}
-            }}
-            clipsMonth: clips(first: 25, criteria: {{ period: LAST_MONTH, languages: [EN] }}) {{
+            clipsWeek: clips(first: 35, criteria: {{ period: LAST_WEEK, languages: [EN] }}) {{
               edges {{
                 node {{
                   url title viewCount durationSeconds
@@ -255,7 +302,7 @@ def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
                 }}
               }}
             }}
-            clipsAll: clips(first: 25, criteria: {{ period: ALL_TIME, languages: [EN] }}) {{
+            clipsMonth: clips(first: 35, criteria: {{ period: LAST_MONTH, languages: [EN] }}) {{
               edges {{
                 node {{
                   url title viewCount durationSeconds
@@ -267,23 +314,18 @@ def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
         }}
         """
     }
-    headers = {
-        "Client-ID": TWITCH_CLIENT_ID,
-        "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0",
-    }
+    headers = {"Client-ID": TWITCH_CLIENT_ID, "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
     try:
         req = urllib.request.Request(TWITCH_GQL_URL, data=json.dumps(query).encode(), headers=headers)
         with urllib.request.urlopen(req, timeout=18) as resp:
-            payload = json.loads(resp.read().decode())
-        gnode = ((payload.get("data") or {}).get("game")) or {}
+            gnode = ((json.loads(resp.read().decode()).get("data") or {}).get("game")) or {}
 
         seen_tw: Set[str] = set()
-        clip_edges = (
-            ((gnode.get("clipsMonth") or {}).get("edges") or [])
-            + ((gnode.get("clipsAll") or {}).get("edges") or [])
+        edges = (
+            ((gnode.get("clipsWeek") or {}).get("edges") or [])
+            + ((gnode.get("clipsMonth") or {}).get("edges") or [])
         )
-        for edge in clip_edges:
+        for edge in edges:
             n = edge.get("node") or {}
             curl = (n.get("url") or "").strip()
             if not curl or curl in existing_urls or curl in seen_tw:
@@ -292,20 +334,21 @@ def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
             if not is_english_and_safe(title):
                 continue
             views = int(n.get("viewCount") or 0)
-            dur = int(n.get("durationSeconds") or 30)
+            dur = int(n.get("durationSeconds") or 28)
+            if dur < 10:
+                continue
             bc = n.get("broadcaster") or {}
             followers = int(((bc.get("followers") or {}).get("totalCount")) or 0)
             disp_name = bc.get("displayName") or bc.get("login") or "Streamer"
 
-            # Keep if clip views >= min_reach OR (1M+ mega-streamer AND >= 50k clip views) OR top >= 250k viral clip
-            if views >= min_reach or (followers >= min_reach and views >= 50_000) or views >= 250_000:
+            if views >= min_reach or (followers >= min_reach and views >= 40_000) or views >= 150_000:
                 seen_tw.add(curl)
-                end_s = min(48, max(15, dur))
+                end_s = min(46, max(12, dur))
                 results.append({
                     "platform": "Twitch",
                     "game": game,
                     "url": curl,
-                    "views": max(views, followers // 10),
+                    "views": max(views, followers // 15),
                     "views_display": f"{views:,} ({followers / 1_000_000:.1f}M Streamer)" if followers >= 1_000_000 else f"{views:,} Viral Clip",
                     "reach_display": f"{followers:,} Followers",
                     "creator": "@" + re.sub(r"[^A-Za-z0-9_]", "", disp_name)[:22],
@@ -314,42 +357,11 @@ def hunt_twitch_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
                     "peak_note": f"0s - {end_s}s Twitch Clip",
                     "orig_title": title,
                 })
-
-        for edge in ((gnode.get("videos") or {}).get("edges") or [])[:6]:
-            n = edge.get("node") or {}
-            vid_id = str(n.get("id") or "").strip()
-            vurl = f"https://www.twitch.tv/videos/{vid_id}"
-            if not vid_id or vurl in existing_urls or vurl in seen_tw:
-                continue
-            title = (n.get("title") or "").strip()
-            if not is_english_and_safe(title):
-                continue
-            views = int(n.get("viewCount") or 0)
-            length_s = int(n.get("lengthSeconds") or 0)
-            owner = n.get("owner") or {}
-            followers = int(((owner.get("followers") or {}).get("totalCount")) or 0)
-            disp_name = owner.get("displayName") or owner.get("login") or "Streamer"
-            if (views >= min_reach or (followers >= min_reach and views >= 350_000)) and length_s >= 300:
-                seen_tw.add(vurl)
-                mid = min(max(600, length_s // 3), max(600, length_s - 120))
-                results.append({
-                    "platform": "Twitch VOD",
-                    "game": game,
-                    "url": vurl,
-                    "views": views,
-                    "views_display": f"{views:,} VOD ({followers / 1_000_000:.1f}M Streamer)",
-                    "reach_display": f"{followers:,} Followers",
-                    "creator": "@" + re.sub(r"[^A-Za-z0-9_]", "", disp_name)[:22],
-                    "start_sec": mid,
-                    "end_sec": mid + rule["clip_sec"],
-                    "peak_note": f"{mid}s - {mid + rule['clip_sec']}s Stream Highlight",
-                    "orig_title": title,
-                })
     except Exception as exc:
-        print(f"  [Twitch hunt warning for '{tw_game}']: {exc}")
+        print(f"  [Twitch hunt warning]: {exc}")
 
     results.sort(key=lambda x: x["views"], reverse=True)
-    return results[:6]
+    return results[:10]
 
 
 def hunt_kick_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
@@ -369,11 +381,11 @@ def hunt_kick_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
             if not is_english_and_safe(title):
                 continue
             views = int(clip.get("views") or clip.get("view_count") or 0)
-            dur = int(clip.get("duration") or 32)
+            dur = int(clip.get("duration") or 30)
             ch = clip.get("channel") or {}
             uname = (ch.get("username") or ch.get("slug") or "KickStreamer").strip()
-            if views >= 1_000_000 or views >= 35_000:
-                end_s = min(48, max(15, dur))
+            if views >= 30_000:
+                end_s = min(46, max(14, dur))
                 results.append({
                     "platform": "Kick",
                     "game": game,
@@ -388,10 +400,10 @@ def hunt_kick_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
                     "orig_title": title,
                 })
     except Exception as exc:
-        print(f"  [Kick hunt warning for '{slug}']: {exc}")
+        print(f"  [Kick hunt warning]: {exc}")
 
     results.sort(key=lambda x: x["views"], reverse=True)
-    return results[:3]
+    return results[:4]
 
 
 def build_short_packaging(hit: Dict) -> Tuple[str, str]:
@@ -400,10 +412,10 @@ def build_short_packaging(hit: Dict) -> Tuple[str, str]:
     raw = re.sub(r"\s+", " ", hit["orig_title"]).strip()
     game_tag = "#" + re.sub(r"[^a-z0-9]", "", game.lower())
 
-    if len(raw) >= 14 and len(raw) <= 58 and raw.upper() != raw:
+    if 15 <= len(raw) <= 56 and raw.upper() != raw:
         base_title = f"{raw} 💀 {game_tag} #shorts"
     else:
-        base_title = f"{creator_clean}'s Craziest {game} Moment Yet 🔥 {game_tag} #shorts"
+        base_title = f"{creator_clean} Couldn't Believe What Happened in {game} 😭🔥 {game_tag} #shorts"
     if len(base_title) > 95:
         base_title = base_title[:86].rstrip() + " #shorts"
 
@@ -414,13 +426,11 @@ def build_short_packaging(hit: Dict) -> Tuple[str, str]:
 
 
 def main() -> None:
-    print("=== Volt Clips Multi-Platform 1M+ Viral Hunter ===")
+    print("=== Volt Clips V2: 1M+ Viral Hunter + Auto Winner-Cloner ===")
     creds = get_sheets_credentials()
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
 
     rules = read_active_game_rules(sheets)
-    print(f"Active games configured: {[r['game'] for r in rules]}")
-
     q_res = sheets.spreadsheets().values().get(
         spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N500"
     ).execute()
@@ -432,8 +442,7 @@ def main() -> None:
     for r in q_rows:
         while len(r) < 6:
             r.append("")
-        cid = r[0].strip()
-        m = re.search(r"(\d+)", cid)
+        m = re.search(r"(\d+)", r[0].strip())
         if m:
             max_num = max(max_num, int(m.group(1)))
         if r[1].strip().lower() == "ready":
@@ -441,29 +450,33 @@ def main() -> None:
         if r[4].strip():
             existing_urls.add(r[4].strip())
 
-    all_discovered: List[Dict] = []
+    # 1. Check Volt Clips' own performance & auto-clone 2.5x+ winners!
+    own_vids = fetch_own_channel_videos(TARGET_CHANNEL_ID)
+    winner_clones = hunt_winner_clone_clips(own_vids, rules[0]["game"], existing_urls)
+
+    # 2. Hunt multi-platform 1M+ viral hits
+    cloud_stream_hits: List[Dict] = []
+    radar_all: List[Dict] = list(winner_clones)
+
     for rule in rules:
-        print(f"Hunting 1M+ hits for {rule['game']} across YouTube, Twitch & Kick...")
-        yt_hits = hunt_youtube_million_view_hits(rule, existing_urls)
         tw_hits = hunt_twitch_viral_hits(rule, existing_urls)
         kk_hits = hunt_kick_viral_hits(rule, existing_urls)
-        print(f"  Found: {len(yt_hits)} YouTube 1M+, {len(tw_hits)} Twitch, {len(kk_hits)} Kick")
-
-        # Interleave platforms so channel gets a balanced mix of YouTube 1M+ & Live Streamer Clips
-        buckets = [yt_hits, tw_hits, kk_hits]
-        while any(buckets):
-            for b in buckets:
-                if b:
-                    all_discovered.append(b.pop(0))
+        yt_hits = hunt_youtube_million_view_hits(rule, existing_urls)
+        print(f"  [{rule['game']}] Found {len(tw_hits)} Twitch, {len(kk_hits)} Kick, {len(yt_hits)} YouTube 1M+")
+        cloud_stream_hits.extend(tw_hits)
+        cloud_stream_hits.extend(kk_hits)
+        radar_all.extend(yt_hits)
+        radar_all.extend(tw_hits)
+        radar_all.extend(kk_hits)
 
     now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
 
-    if all_discovered:
+    if radar_all:
         radar_rows = [[
             "Discovered_At_CT", "Platform", "Game", "Views", "Creator_Followers",
             "Creator", "Most_Replayed_Window", "Original_Title", "Source_URL",
         ]]
-        for h in all_discovered[:25]:
+        for h in radar_all[:28]:
             radar_rows.append([
                 now_ct, h["platform"], h["game"], h["views_display"], h["reach_display"],
                 h["creator"], h["peak_note"], h["orig_title"], h["url"],
@@ -477,31 +490,25 @@ def main() -> None:
             valueInputOption="USER_ENTERED",
             body={"values": radar_rows},
         ).execute()
-        print(f"Updated {RADAR_TAB} with {len(radar_rows) - 1} viral hits.")
 
+    # Always append Winner Clones immediately, OR refill up to 8 Ready clips when queue drops low
+    to_queue: List[Dict] = list(winner_clones)
     if ready_count < MIN_READY_ROWS or FORCE_REFILL:
-        to_add = [h for h in all_discovered if h["url"] not in existing_urls and h["platform"] != "Twitch VOD"][:8]
-        if len(to_add) < 4:
-            to_add = [h for h in all_discovered if h["url"] not in existing_urls][:8]
+        for h in cloud_stream_hits:
+            if h["url"] not in existing_urls and len(to_queue) < 8:
+                to_queue.append(h)
+
+    if to_queue:
         new_rows = []
-        for h in to_add:
+        for h in to_queue:
+            if h["url"] in existing_urls:
+                continue
             max_num += 1
             short_title, hook_banner = build_short_packaging(h)
             new_rows.append([
-                f"VC-{max_num:03d}",
-                "Ready",
-                h["game"],
-                h["platform"],
-                h["url"],
-                h["views_display"],
-                h["creator"],
-                str(h["start_sec"]),
-                str(h["end_sec"]),
-                short_title,
-                hook_banner,
-                "",
-                "",
-                "",
+                f"VC-{max_num:03d}", "Ready", h["game"], h["platform"], h["url"],
+                h["views_display"], h["creator"], str(h["start_sec"]), str(h["end_sec"]),
+                short_title, hook_banner, "", "", "",
             ])
             existing_urls.add(h["url"])
 
@@ -513,9 +520,7 @@ def main() -> None:
                 insertDataOption="INSERT_ROWS",
                 body={"values": new_rows},
             ).execute()
-            print(f"Appended {len(new_rows)} fresh Ready clips into {QUEUE_TAB}!")
-    else:
-        print(f"Queue already healthy with {ready_count} Ready clips (threshold={MIN_READY_ROWS}).")
+            print(f"Appended {len(new_rows)} new clips (including {len(winner_clones)} Winner Clones) to {QUEUE_TAB}!")
 
 
 if __name__ == "__main__":
