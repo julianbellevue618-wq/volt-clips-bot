@@ -21,6 +21,9 @@ on:
         required: false
         default: "false"
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   hunt-clip-and-upload:
     runs-on: ubuntu-latest
@@ -48,7 +51,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install -r requirements.txt
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install -r .github/workflows/requirements.txt; fi
 
       - name: Hunt 1M+ Viral Gaming Videos (YouTube + Twitch + Kick) & Update Google Sheet
         env:
@@ -58,7 +61,7 @@ jobs:
           SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
           FORCE_REFILL: ${{ github.event.inputs.force_research_now || 'false' }}
         run: |
-          python viral_finder.py
+          if [ -f viral_finder.py ]; then python viral_finder.py; else python .github/workflows/viral_finder.py; fi
 
       - name: Auto-Clip Peak Moment (or Post Motion Drop) & Upload to Volt Clips
         if: ${{ github.event.inputs.skip_upload != 'true' }}
@@ -73,4 +76,4 @@ jobs:
           DRIVE_RAW_FOLDER_ID: "17CuhJc9W-i2Z9YE4VJFMVEvYyU1W0zyX"
           YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}
         run: |
-          python clipper_bot.py
+          if [ -f clipper_bot.py ]; then python clipper_bot.py; else python .github/workflows/clipper_bot.py; fi
