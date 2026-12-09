@@ -2,22 +2,28 @@ name: Volt Clips — Viral Gaming Auto-Clipper
 
 on:
   schedule:
-    # Peak Gaming Slot #1: 19:30 UTC = 1:30 PM Central Time
+    # Daily Short #1: 19:30 UTC = 1:30 PM Central Time
     - cron: "30 19 * * *"
-    # Peak Gaming Slot #2: 23:30 UTC = 5:30 PM Central Time
+    # Daily Short #2: 23:30 UTC = 5:30 PM Central Time
     - cron: "30 23 * * *"
+    # Weekly 8-Minute 16:9 Monetization Compilation: Sundays 21:00 UTC = 3:00 PM Central Time
+    - cron: "0 21 * * 0"
   workflow_dispatch:
     inputs:
+      run_mode:
+        description: "Type 'short' for a Daily Short OR 'compilation' for an 8+ Min 16:9 Countdown Video"
+        required: false
+        default: "short"
       privacy_override:
         description: "Upload privacy (public, unlisted, or private)"
         required: false
         default: "public"
       force_research_now:
-        description: "Type 'true' to force-hunt 1M+ GTA 6 / Twitch / Kick hits & refill queue now"
+        description: "Type 'true' to force-hunt fresh hits + Winner Clones into Google Sheets now"
         required: false
         default: "false"
       skip_upload:
-        description: "Type 'true' to ONLY run Viral Finder into Google Sheets without uploading a video"
+        description: "Type 'true' to ONLY run Viral Finder & Winner Cloner without uploading"
         required: false
         default: "false"
 
@@ -27,7 +33,7 @@ env:
 jobs:
   hunt-clip-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -53,17 +59,18 @@ jobs:
           pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install -r .github/workflows/requirements.txt; fi
 
-      - name: Hunt 1M+ Viral Gaming Videos (YouTube + Twitch + Kick) & Update Google Sheet
+      - name: Hunt 1M+ Hits, Clone 3x Channel Winners & Refill Google Sheet
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
+          TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
           FORCE_REFILL: ${{ github.event.inputs.force_research_now || 'false' }}
         run: |
           if [ -f viral_finder.py ]; then python viral_finder.py; else python .github/workflows/viral_finder.py; fi
 
-      - name: Auto-Clip 1080p Peak Moment, Burn AI Captions & Upload to Volt Clips
+      - name: Render Monetizable AI-Narrated Short (or Sunday 8-Min Compilation) & Post Comment
         if: ${{ github.event.inputs.skip_upload != 'true' }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -74,5 +81,6 @@ jobs:
           TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
           DRIVE_MOTION_FOLDER_ID: ""
           YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}
+          RUN_MODE: ${{ github.event.schedule == '0 21 * * 0' && 'compilation' || github.event.inputs.run_mode || 'short' }}
         run: |
           if [ -f clipper_bot.py ]; then python clipper_bot.py; else python .github/workflows/clipper_bot.py; fi
