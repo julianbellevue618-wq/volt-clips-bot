@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """
-Volt Clips V2 — Multi-Platform 1,000,000+ Viral Hunter + Auto-'Winner Cloner' ($0)
+Volt Clips V2.6 — Multi-Platform 1,000,000+ Viral Hunter + Auto-'Winner Cloner'
++ Google Sheets Campaign Switchboard ($0)
 - Hunts 1M+ view gaming videos on YouTube + viral Twitch & Kick clips.
+- Reads 'Paid_Bounties_Tracker' directly from Google Sheets so you can turn campaigns
+  ON/OFF and set required caption tags (e.g. 'autofeed.ai #ad') 100% inside Google Sheets!
 - AUTO-WINNER CLONER: Checks Volt Clips' live YouTube RSS feed daily; whenever a Short hits
   >=2.5x your channel average views, automatically hunts 3 fresh sequel clips from that
   winning streamer/topic and pushes them into 'Clips_Queue'!
-- Prioritizes cloud-reliable Twitch & Kick mega-streamer clips when auto-refilling GitHub queue.
 """
 
 import datetime as dt
 import json
 import os
 import re
-import shutil
 import statistics
 import subprocess
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import Request
@@ -30,6 +31,7 @@ TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5UL
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RULES_TAB = os.environ.get("RULES_TAB", "Games_And_Rules")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
+CAMPAIGN_TAB = os.environ.get("CAMPAIGN_TAB", "Paid_Bounties_Tracker")
 MIN_READY_ROWS = int(os.environ.get("MIN_READY_ROWS", "8"))
 FORCE_REFILL = os.environ.get("FORCE_REFILL", "false").strip().lower() == "true"
 LOCAL_TZ = ZoneInfo("America/Chicago")
@@ -86,6 +88,37 @@ def is_english_and_safe(title: str) -> bool:
 def parse_int_clean(val: str, default: int = 1_000_000) -> int:
     digits = re.sub(r"[^\d]", "", str(val or ""))
     return int(digits) if digits else default
+
+
+def read_active_campaigns_from_sheet(sheets_svc) -> List[Dict]:
+    """Reads Paid_Bounties_Tracker!A5:J25 so campaigns are controlled 100% in Google Sheets."""
+    active: List[Dict] = []
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SPREADSHEET_ID, range=f"{CAMPAIGN_TAB}!A5:J25"
+        ).execute()
+        for row in res.get("values", []):
+            while len(row) < 10:
+                row.append("")
+            status = row[0].strip().upper()
+            if status in ("ACTIVE", "ON", "YES", "TRUE", "1"):
+                active.append({
+                    "name": row[1].strip(),
+                    "target_game": row[2].strip() or "ALL",
+                    "caption_tags": row[3].strip(),
+                })
+    except Exception as exc:
+        print(f"  [Campaign sheet check note]: {exc}")
+    return active
+
+
+def match_campaign_tags_for_game(game: str, active_campaigns: List[Dict]) -> str:
+    g_low = (game or "").strip().lower()
+    for camp in active_campaigns:
+        tg = (camp.get("target_game") or "ALL").strip().lower()
+        if tg in ("", "all", "any") or tg in g_low or g_low in tg:
+            return camp.get("caption_tags", "").strip()
+    return ""
 
 
 def read_active_game_rules(sheets_svc) -> List[Dict]:
@@ -406,18 +439,21 @@ def hunt_kick_viral_hits(rule: Dict, existing_urls: Set[str]) -> List[Dict]:
     return results[:4]
 
 
-def build_short_packaging(hit: Dict) -> Tuple[str, str]:
+def build_short_packaging(hit: Dict, active_campaigns: List[Dict]) -> Tuple[str, str]:
     creator_clean = hit["creator"].lstrip("@")
     game = hit["game"]
     raw = re.sub(r"\s+", " ", hit["orig_title"]).strip()
     game_tag = "#" + re.sub(r"[^a-z0-9]", "", game.lower())
+    camp_tags = match_campaign_tags_for_game(game, active_campaigns)
+    tag_mid = f" {camp_tags}" if camp_tags else ""
 
     if 15 <= len(raw) <= 44 and raw.upper() != raw:
-        base_title = f"{raw} 💀 autofeed.ai #ad {game_tag} #shorts"
+        base_title = f"{raw} 💀{tag_mid} {game_tag} #shorts"
     else:
-        base_title = f"{creator_clean} Lost It Playing {game} 😭🔥 autofeed.ai #ad {game_tag} #shorts"
+        base_title = f"{creator_clean} Lost It Playing {game} 😭🔥{tag_mid} {game_tag} #shorts"
     if len(base_title) > 95:
-        base_title = base_title[:70].rstrip() + " autofeed.ai #ad #shorts"
+        keep_len = max(35, 86 - len(tag_mid))
+        base_title = f"{base_title[:keep_len].rstrip()}{tag_mid} #shorts"
 
     banner = f"{creator_clean.upper()} IN {game.upper()} ⚡"
     if len(banner) > 28:
@@ -426,13 +462,17 @@ def build_short_packaging(hit: Dict) -> Tuple[str, str]:
 
 
 def main() -> None:
-    print("=== Volt Clips V2: 1M+ Viral Hunter + Auto Winner-Cloner ===")
+    print("=== Volt Clips V2.6: 1M+ Viral Hunter + Sheet Campaign Switchboard ===")
     creds = get_sheets_credentials()
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
 
+    active_campaigns = read_active_campaigns_from_sheet(sheets)
+    if active_campaigns:
+        print(f"  [Active Sheet Campaigns]: {[c['name'] for c in active_campaigns]}")
+
     rules = read_active_game_rules(sheets)
     q_res = sheets.spreadsheets().values().get(
-        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N500"
+        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:O500"
     ).execute()
     q_rows = q_res.get("values", [])
 
@@ -491,7 +531,6 @@ def main() -> None:
             body={"values": radar_rows},
         ).execute()
 
-    # Always append Winner Clones immediately, OR refill up to 8 Ready clips when queue drops low
     to_queue: List[Dict] = list(winner_clones)
     if ready_count < MIN_READY_ROWS or FORCE_REFILL:
         for h in cloud_stream_hits:
@@ -504,18 +543,18 @@ def main() -> None:
             if h["url"] in existing_urls:
                 continue
             max_num += 1
-            short_title, hook_banner = build_short_packaging(h)
+            short_title, hook_banner = build_short_packaging(h, active_campaigns)
             new_rows.append([
                 f"VC-{max_num:03d}", "Ready", h["game"], h["platform"], h["url"],
                 h["views_display"], h["creator"], str(h["start_sec"]), str(h["end_sec"]),
-                short_title, hook_banner, "", "", "",
+                short_title, hook_banner, "", "", "", "",
             ])
             existing_urls.add(h["url"])
 
         if new_rows:
             sheets.spreadsheets().values().append(
                 spreadsheetId=SPREADSHEET_ID,
-                range=f"{QUEUE_TAB}!A:N",
+                range=f"{QUEUE_TAB}!A:O",
                 valueInputOption="USER_ENTERED",
                 insertDataOption="INSERT_ROWS",
                 body={"values": new_rows},
