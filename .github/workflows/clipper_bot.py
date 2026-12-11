@@ -1,28 +1,27 @@
 #!/usr/bin/env python3
 """
-Volt Clips V2 — Monetizable AI-Narrated Clipper, Auto-First-Comment & 8-Min Compilation Engine ($0)
-1. DAILY SHORTS MODE ('short'):
-   - Adds a 2.5-second '@DailyDoseOfGaming'-style AI Narrator Cold-Open Hook (edge-tts) over a
-     zoomed slow-mo teaser so every Short qualifies as transformative commentary for monetization!
-   - Auto-detects corner streamer facecams via OpenCV for Pro Split-Stack (or Cinema 9:16 Stack).
-   - Burns word-accurate faster-whisper Montserrat ExtraBold captions + -14 LUFS audio mastering.
-2. SUNDAY 8-MINUTE COMPILATION MODE ('compilation'):
-   - Builds an 8+ minute (>=495s) 16:9 1080p Top Countdown Video with narrated #N graphic cards
-     + custom 1280x720 thumbnail to unlock 4,000 Watch Hours & $4-$10/1k mid-roll ad payouts!
-3. AUTO-FIRST-COMMENT BOT:
-   - Automatically posts a high-reply debate question in the comments right after upload!
+Volt Clips V2.6 — Monetizable AI-Narrated Clipper + 100% Google-Sheets Campaign Switchboard ($0)
+1. GOOGLE SHEETS CAMPAIGN CONTROL ('Paid_Bounties_Tracker' tab):
+   - Control EVERYTHING from Google Sheets — never edit GitHub code again!
+   - Flip Bot_Status to ACTIVE or OFF, set Required_Caption_Tags (e.g. 'autofeed.ai #ad'),
+     paste ANY Watermark_Link + Ending_Promo_Video_Link (Google Drive file link, Drive folder
+     link, Dropbox link, or direct URL), and choose Watermark_Position!
+2. DAILY SHORTS MODE ('short'):
+   - 2.5s '@DailyDoseOfGaming'-style AI Narrator Cold-Open Hook (edge-tts) + OpenCV Facecam Split.
+   - Word-accurate faster-whisper Montserrat ExtraBold captions + -14 LUFS audio mastering.
+   - Auto-overlays official campaign watermark (PNG/WebP/MOV/MP4) & uncut ending promo video.
+3. SUNDAY 8-MINUTE COMPILATION MODE ('compilation') + AUTO-FIRST-COMMENT BOT.
 """
 
 import asyncio
 import datetime as dt
-import io
 import json
 import os
 import random
 import re
 import shutil
 import subprocess
-import sys
+import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
@@ -40,9 +39,9 @@ from PIL import Image, ImageDraw, ImageFont
 SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo")
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
+CAMPAIGN_TAB = os.environ.get("CAMPAIGN_TAB", "Paid_Bounties_Tracker")
 TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
 DRIVE_CAMPAIGN_FOLDER_ID = os.environ.get("DRIVE_CAMPAIGN_FOLDER_ID", "1ZZwdIr4FcY0_tpuF0NFlkNVPY6xOriF6").strip()
-DRIVE_MOTION_FOLDER_ID = os.environ.get("DRIVE_MOTION_FOLDER_ID", "").strip()
 RUN_MODE = os.environ.get("RUN_MODE", "short").strip().lower()
 
 YOUTUBE_PRIVACY = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
@@ -158,7 +157,6 @@ def ensure_montserrat_font() -> Tuple[Path, Path, str]:
         shutil.copy2(sys_path, ttf_path)
         return fonts_dir, ttf_path, "Montserrat ExtraBold"
     if not ttf_path.exists():
-        import urllib.request
         req = urllib.request.Request(MONTSERRAT_TTF_URL, headers={"User-Agent": "Mozilla/5.0"})
         ttf_path.write_bytes(urllib.request.urlopen(req, timeout=15).read())
     return fonts_dir, ttf_path, "Montserrat ExtraBold"
@@ -181,7 +179,7 @@ def synthesize_tts_file(text: str, mp3_out: Path, rate: str = "+12%") -> float:
 def probe_media_info(video_path: Path) -> Tuple[float, int, int, bool]:
     cmd = [
         "ffprobe", "-v", "error",
-        "-show_entries", "stream=codec_type,width,height:format=duration",
+        "-show_entries", "stream=codec_type,width,height,pix_fmt:format=duration",
         "-of", "json", str(video_path),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
@@ -193,6 +191,15 @@ def probe_media_info(video_path: Path) -> Tuple[float, int, int, bool]:
     h = int(v_stream.get("height") or 1080)
     dur = float((info.get("format") or {}).get("duration") or 28.0)
     return dur, w, h, has_audio
+
+
+def probe_video_pix_fmt(media_path: Path) -> str:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "json", str(media_path)],
+        capture_output=True, text=True, timeout=10,
+    )
+    streams = (json.loads(proc.stdout or "{}").get("streams") or [{}])
+    return str(streams[0].get("pix_fmt") or "").lower()
 
 
 def ensure_video_has_audio(video_path: Path) -> None:
@@ -212,11 +219,328 @@ def ensure_video_has_audio(video_path: Path) -> None:
         shutil.move(str(fixed), str(video_path))
 
 
-def download_source_clip(url: str, start_sec: int, end_sec: int, out_raw: Path, max_len: int = 46) -> bool:
+# ==============================================================================
+# GOOGLE SHEETS CAMPAIGN CONTROL PANEL + UNIVERSAL LINK / ASSET RESOLVER
+# ==============================================================================
+def unwrap_sheet_cell_url(raw_cell: str) -> str:
+    val = (raw_cell or "").strip()
+    m_formula = re.search(r'(?:IMAGE|HYPERLINK)\s*\(\s*"([^"]+)"', val, flags=re.IGNORECASE)
+    if m_formula:
+        val = m_formula.group(1).strip()
+    return val
+
+
+def parse_asset_reference(raw_ref: str) -> Tuple[str, str]:
+    """Classifies any link pasted into Google Sheets as ('folder', id), ('file', id), ('url', url), or ('none', '')."""
+    ref = unwrap_sheet_cell_url(raw_ref)
+    if not ref:
+        return "none", ""
+    m_folder = re.search(r"/folders/([A-Za-z0-9_-]{15,})", ref)
+    if m_folder:
+        return "folder", m_folder.group(1)
+    m_file = re.search(r"/file/d/([A-Za-z0-9_-]{15,})", ref)
+    if m_file:
+        return "file", m_file.group(1)
+    if "drive.google.com" in ref or "drive.usercontent.google.com" in ref:
+        m_id = re.search(r"[?&]id=([A-Za-z0-9_-]{15,})", ref)
+        if m_id:
+            return "file", m_id.group(1)
+    if re.fullmatch(r"[A-Za-z0-9_-]{20,}", ref):
+        return "drive_auto", ref
+    if ref.startswith("http://") or ref.startswith("https://"):
+        if "dropbox.com/" in ref:
+            ref = re.sub(r"([?&])dl=0\b", r"\1dl=1", ref)
+            if "dl=1" not in ref:
+                ref += ("&dl=1" if "?" in ref else "?dl=1")
+        return "url", ref
+    return "none", ""
+
+
+def sniff_and_normalize_ext(file_path: Path, default_ext: str) -> Optional[Path]:
+    """Verifies downloaded bytes aren't an HTML login page and sets the true media extension."""
+    if not file_path.exists() or file_path.stat().st_size < 256:
+        return None
+    head = file_path.read_bytes()[:64]
+    low_head = head.lstrip().lower()
+    if low_head.startswith(b"<!doctype html") or low_head.startswith(b"<html"):
+        print("  [Asset Warning]: Link returned an HTML sign-in page! Set Google Drive sharing to 'Anyone with the link' or put it in your own Drive.")
+        file_path.unlink(missing_ok=True)
+        return None
+
+    ext = default_ext
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = ".png"
+    elif head.startswith(b"\xff\xd8\xff"):
+        ext = ".jpg"
+    elif head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        ext = ".webp"
+    elif head.startswith(b"GIF8"):
+        ext = ".gif"
+    elif head[4:8] == b"ftyp":
+        ext = ".mp4"
+    elif head.startswith(b"\x1a\x45\xdf\xa3"):
+        ext = ".webm"
+
+    if file_path.suffix.lower() != ext.lower():
+        renamed = file_path.with_suffix(ext)
+        shutil.move(str(file_path), str(renamed))
+        return renamed
+    return file_path
+
+
+def download_drive_file_with_fallback(drive_svc, file_id: str, dest_stem: Path, default_ext: str) -> Optional[Path]:
+    ext = default_ext
+    tmp_dest = dest_stem.with_suffix(ext)
+    # 1. Try authenticated Google Drive API first (works for private own files + shared files)
+    try:
+        meta = drive_svc.files().get(
+            fileId=file_id, fields="id,name,mimeType", supportsAllDrives=True
+        ).execute()
+        orig_ext = Path(meta.get("name") or "").suffix
+        if orig_ext:
+            ext = orig_ext
+            tmp_dest = dest_stem.with_suffix(ext)
+        req = drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True)
+        with open(tmp_dest, "wb") as fh:
+            downloader = MediaIoBaseDownload(fh, req)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+        checked = sniff_and_normalize_ext(tmp_dest, ext)
+        if checked is not None:
+            return checked
+    except Exception as exc:
+        print(f"  [Drive API fallback to direct public URL for {file_id}]: {exc}")
+
+    # 2. Fallback to public Google Drive direct download URL ('Anyone with the link')
+    for pub_url in (
+        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
+        f"https://drive.google.com/uc?export=download&id={file_id}",
+    ):
+        try:
+            req = urllib.request.Request(pub_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                tmp_dest.write_bytes(resp.read())
+            checked = sniff_and_normalize_ext(tmp_dest, ext)
+            if checked is not None:
+                return checked
+        except Exception:
+            continue
+    return None
+
+
+def download_direct_url_asset(url: str, dest_stem: Path, role: str) -> Optional[Path]:
+    default_ext = ".png" if role == "watermark" else ".mp4"
+    url_path_ext = Path(url.split("?")[0]).suffix.lower()
+    if url_path_ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".mkv"):
+        default_ext = url_path_ext
+    tmp_dest = dest_stem.with_suffix(default_ext)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            tmp_dest.write_bytes(resp.read())
+        checked = sniff_and_normalize_ext(tmp_dest, default_ext)
+        if checked is not None:
+            return checked
+    except Exception as exc:
+        print(f"  [Direct URL note]: {exc}")
+
+    if role != "watermark":
+        # Fallback to yt-dlp for hosted video links
+        out_mp4 = dest_stem.with_suffix(".mp4")
+        proc = subprocess.run(
+            ["yt-dlp", "-f", "best[height<=1920]/best", "--merge-output-format", "mp4", "-o", str(out_mp4), "--force-overwrites", url],
+            capture_output=True, text=True, timeout=90,
+        )
+        if proc.returncode == 0 and out_mp4.exists() and out_mp4.stat().st_size > 20_000:
+            return out_mp4
+    return None
+
+
+def pick_file_from_drive_folder(
+    drive_svc, folder_id: str, role: str, exclude_id: str = ""
+) -> Optional[Tuple[str, str]]:
+    try:
+        res = drive_svc.files().list(
+            q=f"'{folder_id}' in parents and trashed = false",
+            fields="files(id, name, mimeType)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+            pageSize=30,
+        ).execute()
+        files = [
+            f for f in (res.get("files") or [])
+            if "folder" not in (f.get("mimeType") or "").lower()
+            and not (f.get("name") or "").startswith(".")
+            and f.get("id") != exclude_id
+        ]
+    except Exception as exc:
+        print(f"  [Drive folder list note]: {exc}")
+        return None
+
+    if not files:
+        return None
+
+    if role == "watermark":
+        # 1st priority: image files or files explicitly named watermark/logo/overlay
+        for f in files:
+            fn = (f.get("name") or "").lower()
+            mm = (f.get("mimeType") or "").lower()
+            if mm.startswith("image/") or any(k in fn for k in ("watermark", "logo", "wm", "overlay")):
+                return f["id"], f["name"]
+        return None
+
+    # role == 'promo': prioritize video files NOT named watermark/wm/overlay
+    for f in files:
+        fn = (f.get("name") or "").lower()
+        mm = (f.get("mimeType") or "").lower()
+        is_vid = mm.startswith("video/") or fn.endswith((".mp4", ".mov", ".webm", ".mkv"))
+        if is_vid and not any(k in fn for k in ("watermark", "wm", "overlay")):
+            return f["id"], f["name"]
+    for f in files:
+        fn = (f.get("name") or "").lower()
+        mm = (f.get("mimeType") or "").lower()
+        if mm.startswith("video/") or fn.endswith((".mp4", ".mov", ".webm", ".mkv")):
+            return f["id"], f["name"]
+    return None
+
+
+def resolve_campaign_asset(
+    drive_svc, raw_ref: str, role: str, camp_dir: Path, exclude_drive_id: str = ""
+) -> Tuple[Optional[Path], str]:
+    """Resolves a Google Sheets cell (Drive file, Drive folder, Dropbox, or URL) to a local file."""
+    kind, target = parse_asset_reference(raw_ref)
+    if kind == "none":
+        return None, ""
+
+    if kind == "drive_auto":
+        try:
+            meta = drive_svc.files().get(fileId=target, fields="id,mimeType", supportsAllDrives=True).execute()
+            kind = "folder" if meta.get("mimeType") == "application/vnd.google-apps.folder" else "file"
+        except Exception:
+            kind = "file"
+
+    default_ext = ".png" if role == "watermark" else ".mp4"
+    stem = camp_dir / f"sheet_{role}"
+
+    if kind == "folder":
+        picked = pick_file_from_drive_folder(drive_svc, target, role, exclude_id=exclude_drive_id)
+        if not picked:
+            return None, ""
+        fid, fname = picked
+        path = download_drive_file_with_fallback(drive_svc, fid, stem, Path(fname).suffix or default_ext)
+        if path and role == "promo":
+            ensure_video_has_audio(path)
+        return path, fid
+
+    if kind == "file":
+        path = download_drive_file_with_fallback(drive_svc, target, stem, default_ext)
+        if path and role == "promo":
+            ensure_video_has_audio(path)
+        return path, target
+
+    if kind == "url":
+        path = download_direct_url_asset(target, stem, role)
+        if path and role == "promo":
+            ensure_video_has_audio(path)
+        return path, ""
+
+    return None, ""
+
+
+def read_campaigns_from_sheet(sheets_svc) -> Tuple[List[Dict], List[str]]:
+    """
+    Reads Paid_Bounties_Tracker!A5:J25 from Google Sheets.
+    Returns (active_campaigns, deactivated_tag_tokens) so flipping a campaign to OFF immediately
+    cleans its old tags out of any already-queued titles too!
+    """
+    active: List[Dict] = []
+    inactive_tokens: List[str] = []
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SPREADSHEET_ID, range=f"{CAMPAIGN_TAB}!A5:J25",
+            valueRenderOption="FORMULA",
+        ).execute()
+        rows = res.get("values", [])
+        for idx, row in enumerate(rows, start=5):
+            while len(row) < 10:
+                row.append("")
+            status = str(row[0]).strip().upper()
+            tags_str = str(row[3]).strip()
+            if status in ("ACTIVE", "ON", "YES", "TRUE", "1"):
+                active.append({
+                    "sheet_row": idx,
+                    "name": str(row[1]).strip() or "Active Campaign",
+                    "target_game": str(row[2]).strip() or "ALL",
+                    "caption_tags": tags_str,
+                    "watermark_ref": str(row[4]).strip(),
+                    "promo_ref": str(row[5]).strip(),
+                    "wm_position": str(row[6]).strip().lower() or "top-center",
+                    "submit_url": unwrap_sheet_cell_url(str(row[8])),
+                })
+            elif status in ("OFF", "NO", "FALSE", "PAUSED", "ENDED", "0") and tags_str:
+                for tok in tags_str.split():
+                    if tok.strip():
+                        inactive_tokens.append(tok.strip())
+    except Exception as exc:
+        print(f"  [Campaign Control tab note]: {exc}")
+    return active, inactive_tokens
+
+
+def find_campaign_for_game(game: str, active_campaigns: List[Dict]) -> Optional[Dict]:
+    g_low = (game or "").strip().lower()
+    for camp in active_campaigns:
+        tg = (camp.get("target_game") or "ALL").strip().lower()
+        if tg in ("", "all", "any") or tg in g_low or g_low in tg:
+            return camp
+    return None
+
+
+# ==============================================================================
+# SOURCE CLIP DOWNLOADER (SUPPORTS TWITCH, KICK, YOUTUBE & GOOGLE DRIVE LINKS!)
+# ==============================================================================
+def infer_creator_from_url(url: str) -> str:
+    m_tw = re.search(r"twitch\.tv/([A-Za-z0-9_]+)", url, flags=re.IGNORECASE)
+    if m_tw and m_tw.group(1).lower() not in ("videos", "clip"):
+        return f"@{m_tw.group(1)}"
+    m_kk = re.search(r"kick\.com/([A-Za-z0-9_]+)", url, flags=re.IGNORECASE)
+    if m_kk and m_kk.group(1).lower() not in ("categories", "video"):
+        return f"@{m_kk.group(1)}"
+    return "@Streamer"
+
+
+def download_source_clip(
+    url: str, start_sec: int, end_sec: int, out_raw: Path, drive_svc=None, max_len: int = 46
+) -> bool:
+    url = unwrap_sheet_cell_url(url)
+    if not url:
+        return False
+
+    clip_dur = max(14, min(max_len, end_sec - start_sec if end_sec > start_sec else 32))
+    kind, target = parse_asset_reference(url)
+
+    # Support pasting a Google Drive raw MP4 link directly into Clips_Queue!
+    if kind == "file" and drive_svc is not None:
+        print(f"Downloading source clip from Google Drive file: {target}")
+        dl = download_drive_file_with_fallback(drive_svc, target, out_raw.with_suffix(""), ".mp4")
+        if dl is None or not dl.exists():
+            return False
+        if dl != out_raw:
+            shutil.move(str(dl), str(out_raw))
+        if start_sec > 0 or probe_media_info(out_raw)[0] > max_len + 2:
+            trimmed = out_raw.with_name(out_raw.stem + "_trim.mp4")
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", str(start_sec), "-t", str(clip_dur), "-i", str(out_raw), "-c", "copy", str(trimmed)],
+                capture_output=True, timeout=60,
+            )
+            if trimmed.exists() and trimmed.stat().st_size > 50_000:
+                shutil.move(str(trimmed), str(out_raw))
+        ensure_video_has_audio(out_raw)
+        return True
+
     node_bin = shutil.which("node") or "/usr/bin/node"
     js_args = ["--js-runtimes", f"node:{node_bin}"] if os.path.exists(node_bin) else []
-    clip_dur = max(14, min(max_len, end_sec - start_sec if end_sec > start_sec else 32))
-    is_direct_clip = ("/clip/" in url) or url.endswith(".m3u8") or ("clips.kick.com" in url)
+    is_direct_clip = ("/clip/" in url) or url.endswith((".m3u8", ".mp4", ".mov")) or ("clips.kick.com" in url)
 
     if is_direct_clip:
         cmd = [
@@ -341,7 +665,6 @@ def generate_combined_ass_subtitles(
     )
 
     words_timed: List[Tuple[float, float, str]] = []
-    # 1. Evenly timed captions for the 2.5s AI Narrator Cold-Open Hook (0 -> hook_dur)
     hook_words = [w.upper() for w in hook_text.split() if w.strip()]
     if hook_words and hook_dur > 0.5:
         usable = max(0.8, hook_dur - 0.15)
@@ -349,7 +672,6 @@ def generate_combined_ass_subtitles(
         for i, hw in enumerate(hook_words):
             words_timed.append((i * step, (i + 1) * step, hw))
 
-    # 2. Millisecond-accurate Whisper captions for the streamer clip (offset by +hook_dur!)
     if wav_path.exists() and wav_path.stat().st_size > 4000:
         try:
             model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
@@ -425,64 +747,61 @@ def generate_combined_ass_subtitles(
     ass_path.write_text("\n".join(ass_lines), encoding="utf-8")
 
 
-def download_drive_item(drive_svc, file_id: str, dest: Path) -> None:
-    req = drive_svc.files().get_media(fileId=file_id)
-    with open(dest, "wb") as fh:
-        downloader = MediaIoBaseDownload(fh, req)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
+def build_watermark_filter(
+    watermark_path: Path, input_idx: int, base_label: str, out_label: str, wm_position: str
+) -> List[str]:
+    """
+    Auto-adapts to ANY campaign watermark format without distorting proportions:
+    - 9:16 full-frame transparent PNG / green-screen / black-screen MP4 template -> 1080x1920 at 0:0
+    - Cropped horizontal/square logo PNG/WebP/MOV -> undistorted aspect ratio at chosen position
+    """
+    wm_is_vid = watermark_path.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv")
+    if wm_is_vid:
+        _, wm_w, wm_h, _ = probe_media_info(watermark_path)
+        pix_fmt = probe_video_pix_fmt(watermark_path)
+        has_alpha = "a" in pix_fmt
+    else:
+        with Image.open(watermark_path) as im:
+            wm_w, wm_h = im.size
+        has_alpha = True
 
+    key_filter = ""
+    if wm_is_vid and not has_alpha:
+        cap = cv2.VideoCapture(str(watermark_path))
+        ok, frame = cap.read()
+        cap.release()
+        if ok and frame is not None:
+            b, g, r = [int(x) for x in frame[2, 2]]
+            if g > 170 and r < 85 and b < 85:
+                key_filter = ",colorkey=0x00FF00:0.26:0.10"
+            elif r < 16 and g < 16 and b < 16:
+                key_filter = ",colorkey=0x000000:0.10:0.08"
 
-def fetch_campaign_assets_from_drive(drive_svc) -> Tuple[Optional[Path], Optional[Path]]:
-    """Checks 4_AutoFeed_Campaign_Assets in Google Drive for official watermark + ending promo video."""
-    if not DRIVE_CAMPAIGN_FOLDER_ID:
-        return None, None
-    try:
-        res = drive_svc.files().list(
-            q=f"'{DRIVE_CAMPAIGN_FOLDER_ID}' in parents and trashed = false",
-            fields="files(id, name, mimeType)",
-            pageSize=25,
-        ).execute()
-        files = res.get("files") or []
-    except Exception as exc:
-        print(f"  [Campaign folder check note]: {exc}")
-        return None, None
+    is_fullscreen_template = (wm_h > wm_w * 1.4) and (wm_w >= 640)
+    if is_fullscreen_template:
+        scale_expr = f"scale=1080:1920{key_filter},format=rgba"
+        xy_expr = "0:0"
+    else:
+        scale_expr = (
+            f"scale=-2:165{key_filter},format=rgba"
+            if wm_h >= wm_w * 0.75
+            else f"scale=340:-2{key_filter},format=rgba"
+        )
+        pos_map = {
+            "top-right": "W-w-36:65",
+            "top-left": "36:65",
+            "bottom-center": "(W-w)/2:1535",
+            "bottom": "(W-w)/2:1535",
+            "bottom-right": "W-w-36:1535",
+            "top-center": "(W-w)/2:300",
+            "center": "(W-w)/2:300",
+        }
+        xy_expr = pos_map.get(wm_position, "(W-w)/2:300")
 
-    if not files:
-        return None, None
-
-    camp_dir = WORK_DIR / "campaign_assets"
-    camp_dir.mkdir(parents=True, exist_ok=True)
-    wm_file = None
-    promo_file = None
-
-    for f in files:
-        fname = (f.get("name") or "").lower()
-        mime = (f.get("mimeType") or "").lower()
-        if "folder" in mime or fname.startswith("."):
-            continue
-        if mime.startswith("image/") or any(k in fname for k in ("watermark", "logo", "wm", "overlay")):
-            if wm_file is None:
-                wm_file = f
-        elif mime.startswith("video/") or fname.endswith((".mp4", ".mov", ".webm", ".mkv")):
-            if promo_file is None:
-                promo_file = f
-
-    wm_path: Optional[Path] = None
-    promo_path: Optional[Path] = None
-    if wm_file:
-        ext = Path(wm_file["name"]).suffix or ".png"
-        wm_path = camp_dir / f"official_watermark{ext}"
-        download_drive_item(drive_svc, wm_file["id"], wm_path)
-        print(f"  [Campaign Asset Loaded]: Official Watermark '{wm_file['name']}'")
-    if promo_file:
-        ext = Path(promo_file["name"]).suffix or ".mp4"
-        promo_path = camp_dir / f"official_promo_end{ext}"
-        download_drive_item(drive_svc, promo_file["id"], promo_path)
-        ensure_video_has_audio(promo_path)
-        print(f"  [Campaign Asset Loaded]: Official Ending Promo '{promo_file['name']}'")
-    return wm_path, promo_path
+    return [
+        f"[{input_idx}:v]{scale_expr}[wm]",
+        f"[{base_label}][wm]overlay={xy_expr}:shortest=1:format=auto,fps=30,setsar=1,format=yuv420p[{out_label}]",
+    ]
 
 
 def render_monetizable_short(
@@ -494,11 +813,11 @@ def render_monetizable_short(
     seed_num: int,
     watermark_path: Optional[Path] = None,
     promo_end_path: Optional[Path] = None,
+    wm_position: str = "top-center",
 ) -> bool:
     dur, w, h, _ = probe_media_info(raw_mp4)
     fonts_dir, _, font_family = ensure_montserrat_font()
 
-    # 1. Generate 2.5s @DailyDoseOfGaming AI Narrator Cold-Open Hook
     hook_sentence = build_hook_sentence(creator_handle, game, seed_num)
     hook_mp3 = WORK_DIR / f"hook_{seed_num}.mp3"
     vo_dur = synthesize_tts_file(hook_sentence, hook_mp3, rate="+13%")
@@ -507,7 +826,6 @@ def render_monetizable_short(
     slow_factor = round(hook_dur / max(0.5, src_slice), 2)
     gta_total_dur = dur + hook_dur
 
-    # 2. Generate combined Narrator + Whisper ASS subtitles for the GTA 6 portion
     ass_path = WORK_DIR / f"captions_{seed_num}.ass"
     generate_combined_ass_subtitles(
         raw_mp4, ass_path, font_family, hook_sentence, hook_dur, hook_banner, creator_handle, gta_total_dur
@@ -565,8 +883,9 @@ def render_monetizable_short(
             input_args += ["-stream_loop", "-1", "-t", f"{gta_total_dur + 1.0:.2f}", "-i", str(watermark_path)]
         else:
             input_args += ["-loop", "1", "-t", f"{gta_total_dur + 1.0:.2f}", "-i", str(watermark_path)]
-        vf_parts.append(f"[{next_in_idx}:v]scale=320:-1,format=rgba[wm]")
-        vf_parts.append(f"[{cur_v_label}][wm]overlay=(W-w)/2:295:shortest=1:format=auto,fps=30,setsar=1,format=yuv420p[vgta_wm]")
+        vf_parts.extend(
+            build_watermark_filter(watermark_path, next_in_idx, cur_v_label, "vgta_wm", wm_position)
+        )
         cur_v_label = "vgta_wm"
         next_in_idx += 1
 
@@ -647,12 +966,12 @@ def draw_countdown_card_png(
     img.save(dest_png)
 
 
-def run_sunday_compilation(sheets, yt_svc) -> None:
+def run_sunday_compilation(sheets, drive, yt_svc) -> None:
     print("=== Building 8+ Minute 16:9 Monetizable Countdown Compilation ===")
     _, ttf_path, _ = ensure_montserrat_font()
 
     q_res = sheets.spreadsheets().values().get(
-        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N200"
+        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:O200"
     ).execute()
     r_res = sheets.spreadsheets().values().get(
         spreadsheetId=SPREADSHEET_ID, range=f"{RADAR_TAB}!A2:I80"
@@ -665,7 +984,7 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
         while len(r) < 11:
             r.append("")
         u = r[4].strip()
-        if u and u not in seen_urls and ("twitch.tv" in u or "kick.com" in u):
+        if u and u not in seen_urls and ("twitch.tv" in u or "kick.com" in u or "drive.google.com" in u):
             seen_urls.add(u)
             candidates.append({
                 "game": r[2].strip() or "GTA 6",
@@ -698,11 +1017,10 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
     total_clip_secs = 0.0
     for idx, cand in enumerate(candidates[:24]):
         raw_p = comp_dir / f"raw_{idx:02d}.mp4"
-        if download_source_clip(cand["url"], cand["start"], cand["end"], raw_p, max_len=45):
+        if download_source_clip(cand["url"], cand["start"], cand["end"], raw_p, drive_svc=drive, max_len=45):
             cdur, _, _, _ = probe_media_info(raw_p)
             downloaded.append((cand, raw_p, cdur))
             total_clip_secs += (cdur + 4.5)
-            # Stop once we comfortably clear 8 minutes 20 seconds (500s) for YouTube mid-roll ads!
             if total_clip_secs >= 505.0 and len(downloaded) >= 10:
                 break
 
@@ -710,7 +1028,6 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
         raise RuntimeError("Not enough downloadable clips available yet for full compilation.")
 
     segments_list: List[Path] = []
-    # 1. Opening 10s Host Intro Segment
     intro_png = comp_dir / "open_card.png"
     draw_countdown_card_png(intro_png, ttf_path, 0, "TOP GTA 6 VIRAL MOMENTS", "WEEKLY STREAMER COUNTDOWN")
     intro_mp3 = comp_dir / "open_vo.mp3"
@@ -732,7 +1049,6 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
     )
     segments_list.append(intro_seg)
 
-    # 2. Countdown Cards + Normalized 1920x1080 Clips (#N down to #1)
     total_n = len(downloaded)
     for i, (cand, raw_p, _) in enumerate(downloaded):
         rank = total_n - i
@@ -776,7 +1092,6 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
         )
         segments_list.append(seg_clip)
 
-    # Ensure total compilation duration is strictly >= 490s (8m 10s+) for mid-roll monetization!
     cur_total = sum(probe_media_info(p)[0] for p in segments_list)
     if cur_total < 490.0:
         outro_png = comp_dir / "outro_card.png"
@@ -799,7 +1114,6 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
             check=True, capture_output=True, timeout=60,
         )
         segments_list.append(outro_seg)
-        # Replay bonus top moments if still shy of 490s
         idx_bonus = 0
         while sum(probe_media_info(p)[0] for p in segments_list) < 492.0 and idx_bonus < len(downloaded):
             segments_list.append(comp_dir / f"seg_{idx_bonus:02d}_b_clip.mp4")
@@ -861,6 +1175,47 @@ def run_sunday_compilation(sheets, yt_svc) -> None:
     post_first_debate_comment(yt_svc, vid_id, "GTA 6")
 
 
+def format_caption_for_campaign(
+    raw_title: str, active_campaign: Optional[Dict], inactive_tokens: List[str]
+) -> Tuple[str, Optional[str]]:
+    """
+    Applies active Google-Sheet campaign tags to Short title + top of description,
+    and removes tags from any campaign that was turned OFF in Google Sheets!
+    """
+    title_work = re.sub(r"\s*#shorts\b", "", raw_title.strip(), flags=re.IGNORECASE).strip()
+
+    active_tag_str = (active_campaign or {}).get("caption_tags", "").strip()
+    active_toks_low = {t.lower() for t in active_tag_str.split() if t.strip()}
+
+    # Strip tokens belonging to campaigns switched OFF in Paid_Bounties_Tracker
+    for dead_tok in inactive_tokens:
+        if dead_tok.lower() not in active_toks_low:
+            title_work = re.sub(rf"(?<!\S){re.escape(dead_tok)}(?!\S)", "", title_work, flags=re.IGNORECASE)
+    title_work = re.sub(r"\s{2,}", " ", title_work).strip()
+
+    promo_top_line: Optional[str] = None
+    if active_tag_str:
+        missing_toks = [
+            tok for tok in active_tag_str.split()
+            if tok.strip() and tok.lower() not in title_work.lower()
+        ]
+        if missing_toks:
+            suffix_add = " " + " ".join(missing_toks)
+            max_base = max(30, 89 - len(suffix_add))
+            title_work = f"{title_work[:max_base].rstrip()}{suffix_add}"
+
+        # Build clickable top description line if a website domain is present (e.g. autofeed.ai)
+        m_domain = re.search(r"\b([a-z0-9-]+\.(?:ai|com|gg|io|co|net|app|tv))\b", active_tag_str, flags=re.IGNORECASE)
+        if m_domain:
+            dom = m_domain.group(1)
+            promo_top_line = f"Check out https://{dom} — {active_tag_str}"
+        else:
+            promo_top_line = active_tag_str
+
+    final_title = f"{title_work[:90].rstrip()} #shorts"
+    return final_title, promo_top_line
+
+
 def upload_short_to_youtube(
     yt_svc,
     video_path: Path,
@@ -868,25 +1223,15 @@ def upload_short_to_youtube(
     game: str,
     creator: str,
     source_url: str,
-    campaign_active: bool = False,
+    active_campaign: Optional[Dict] = None,
+    inactive_tokens: Optional[List[str]] = None,
 ) -> Tuple[str, str]:
-    clean_title = title.strip()
-    is_autofeed = campaign_active or ("autofeed.ai" in clean_title.lower())
-    if is_autofeed:
-        # Ensure mandatory 'autofeed.ai' and '#ad' appear clearly in the Short title/caption!
-        base_no_tags = re.sub(r"\s*#shorts\b", "", clean_title, flags=re.IGNORECASE).strip()
-        if "autofeed.ai" not in base_no_tags.lower():
-            base_no_tags = f"{base_no_tags[:64].rstrip()} autofeed.ai"
-        if "#ad" not in base_no_tags.lower():
-            base_no_tags = f"{base_no_tags[:78].rstrip()} #ad"
-        clean_title = f"{base_no_tags[:90].rstrip()} #shorts"
-    else:
-        clean_title = clean_title[:98]
-        if "#shorts" not in clean_title.lower():
-            clean_title = f"{clean_title[:90].rstrip()} #shorts"
-
+    clean_title, promo_top = format_caption_for_campaign(
+        title, active_campaign, inactive_tokens or []
+    )
     game_tag = re.sub(r"[^a-zA-Z0-9]", "", game).lower()
-    promo_top = "Check out https://autofeed.ai — autofeed.ai #ad" if is_autofeed else None
+    has_ad = "#ad" in clean_title.lower()
+
     desc_lines = [
         promo_top,
         clean_title,
@@ -897,14 +1242,14 @@ def upload_short_to_youtube(
         "",
         "Subscribe to Volt Clips for daily narrated gaming highlights & weekly Top 10 countdowns! ⚡",
         "",
-        f"#ad #{game_tag} #shorts #gaming #gamingclips #viral #twitchclips" if is_autofeed
+        f"#ad #{game_tag} #shorts #gaming #gamingclips #viral #twitchclips" if has_ad
         else f"#shorts #{game_tag} #gaming #gamingclips #viral #twitchclips",
     ]
     body = {
         "snippet": {
             "title": clean_title,
             "description": "\n".join(line for line in desc_lines if line is not None).strip(),
-            "tags": [game, f"{game} clips", "autofeed", "gaming shorts", "streamer clips", "volt clips", "shorts"],
+            "tags": [game, f"{game} clips", "gaming shorts", "streamer clips", "volt clips", "shorts"],
             "categoryId": "20",
         },
         "status": {"privacyStatus": YOUTUBE_PRIVACY, "selfDeclaredMadeForKids": False},
@@ -919,7 +1264,7 @@ def upload_short_to_youtube(
 
 
 def main() -> None:
-    print(f"=== Volt Clips V2 Engine (Mode: {RUN_MODE}) ===")
+    print(f"=== Volt Clips V2.6 Engine (Mode: {RUN_MODE}) ===")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -929,41 +1274,82 @@ def main() -> None:
     yt = get_verified_youtube_client()
 
     if RUN_MODE == "compilation":
-        run_sunday_compilation(sheets, yt)
+        run_sunday_compilation(sheets, drive, yt)
         return
 
-    wm_path, promo_end_path = fetch_campaign_assets_from_drive(drive)
-    campaign_active = (wm_path is not None) or (promo_end_path is not None)
+    active_campaigns, inactive_tokens = read_campaigns_from_sheet(sheets)
 
     res = sheets.spreadsheets().values().get(
-        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:N500"
+        spreadsheetId=SPREADSHEET_ID, range=f"{QUEUE_TAB}!A2:O500"
     ).execute()
     rows = res.get("values", [])
 
     ready_candidates: List[Tuple[int, List[str]]] = []
     for idx, r in enumerate(rows, start=2):
-        while len(r) < 14:
+        while len(r) < 15:
             r.append("")
-        if r[1].strip().lower() == "ready":
+        if r[1].strip().lower() == "ready" and (r[4].strip() or r[11].strip()):
             ready_candidates.append((idx, r))
 
     if not ready_candidates:
         print("No Ready rows in Clips_Queue right now.")
         return
 
+    camp_dir = WORK_DIR / "campaign_assets"
+    camp_dir.mkdir(parents=True, exist_ok=True)
+
     for sheet_row_num, row in ready_candidates[:4]:
-        clip_id, _, game, _, src_url, _, creator, start_s, end_s, title, hook, _, _, _ = row[:14]
+        clip_id, _, game, _, src_url, _, creator, start_s, end_s, title, hook, custom_mp4, _, _, _ = row[:15]
+        clip_id = clip_id.strip() or f"VC-CUSTOM-{sheet_row_num}"
         game = game.strip() or "GTA 6"
-        title = title.strip() or f"Insane {game} Moment ⚡ autofeed.ai #ad #gta6 #shorts"
-        hook = hook.strip() or f"PEAK {game.upper()} ⚡"
-        creator = creator.strip() or "@Gaming"
+        effective_src = custom_mp4.strip() or src_url.strip()
+        creator = creator.strip() or infer_creator_from_url(effective_src)
+        title = title.strip() or f"{creator.lstrip('@')} Lost It Playing {game} 😭🔥 #gta6 #shorts"
+        hook = hook.strip() or f"{creator.lstrip('@').upper()} IN {game.upper()} ⚡"[:28]
+
+        # Match active campaign from Paid_Bounties_Tracker in Google Sheets!
+        camp = find_campaign_for_game(game, active_campaigns)
+        wm_path: Optional[Path] = None
+        promo_path: Optional[Path] = None
+        wm_pos = "top-center"
+
+        if camp is not None:
+            print(f"  [Active Campaign Matched]: {camp['name']} (Row {camp['sheet_row']})")
+            wm_pos = camp["wm_position"]
+            wm_id = ""
+            if camp["watermark_ref"]:
+                wm_path, wm_id = resolve_campaign_asset(drive, camp["watermark_ref"], "watermark", camp_dir)
+                if wm_path is None:
+                    msg = "⚠️ Waiting: Paste Watermark file link in Col E (or drop file in linked Drive folder)"
+                    print(f"  {msg}")
+                    sheets.spreadsheets().values().update(
+                        spreadsheetId=SPREADSHEET_ID,
+                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
+                        valueInputOption="USER_ENTERED",
+                        body={"values": [[msg]]},
+                    ).execute()
+                    return
+            if camp["promo_ref"]:
+                promo_path, _ = resolve_campaign_asset(
+                    drive, camp["promo_ref"], "promo", camp_dir, exclude_drive_id=wm_id
+                )
+                if promo_path is None:
+                    msg = "⚠️ Waiting: Paste Ending Promo Video link in Col F (or drop MP4 in linked Drive folder)"
+                    print(f"  {msg}")
+                    sheets.spreadsheets().values().update(
+                        spreadsheetId=SPREADSHEET_ID,
+                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
+                        valueInputOption="USER_ENTERED",
+                        body={"values": [[msg]]},
+                    ).execute()
+                    return
+
         final_mp4 = OUT_DIR / f"{clip_id}_final.mp4"
         raw_mp4 = WORK_DIR / f"{clip_id}_raw.mp4"
-
         s_sec = int(re.sub(r"[^\d]", "", start_s) or "0")
         e_sec = int(re.sub(r"[^\d]", "", end_s) or "34")
 
-        if not download_source_clip(src_url.strip(), s_sec, e_sec, raw_mp4):
+        if not download_source_clip(effective_src, s_sec, e_sec, raw_mp4, drive_svc=drive):
             sheets.spreadsheets().values().update(
                 spreadsheetId=SPREADSHEET_ID,
                 range=f"{QUEUE_TAB}!B{sheet_row_num}",
@@ -974,32 +1360,41 @@ def main() -> None:
 
         if not render_monetizable_short(
             raw_mp4, final_mp4, hook, creator, game, sheet_row_num,
-            watermark_path=wm_path, promo_end_path=promo_end_path,
+            watermark_path=wm_path, promo_end_path=promo_path, wm_position=wm_pos,
         ):
             continue
 
         vid_id, yt_url = upload_short_to_youtube(
-            yt, final_mp4, title, game, creator, src_url.strip(), campaign_active=campaign_active
+            yt, final_mp4, title, game, creator, effective_src,
+            active_campaign=camp, inactive_tokens=inactive_tokens,
         )
         post_first_debate_comment(yt, vid_id, game)
 
         now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
+        submit_link = (camp or {}).get("submit_url", "")
         sheets.spreadsheets().values().update(
             spreadsheetId=SPREADSHEET_ID,
-            range=f"{QUEUE_TAB}!B{sheet_row_num}",
+            range=f"{QUEUE_TAB}!A{sheet_row_num}:B{sheet_row_num}",
             valueInputOption="USER_ENTERED",
-            body={"values": [["Posted"]]},
+            body={"values": [[clip_id, "Posted"]]},
         ).execute()
         sheets.spreadsheets().values().update(
             spreadsheetId=SPREADSHEET_ID,
-            range=f"{QUEUE_TAB}!M{sheet_row_num}:N{sheet_row_num}",
+            range=f"{QUEUE_TAB}!M{sheet_row_num}:O{sheet_row_num}",
             valueInputOption="USER_ENTERED",
-            body={"values": [[yt_url, now_ct]]},
+            body={"values": [[yt_url, now_ct, submit_link]]},
         ).execute()
+
+        if camp is not None:
+            sheets.spreadsheets().values().update(
+                spreadsheetId=SPREADSHEET_ID,
+                range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
+                valueInputOption="USER_ENTERED",
+                body={"values": [[f"{yt_url} (Posted {now_ct})"]]},
+            ).execute()
+
         print(f"SUCCESS! Uploaded AI-Narrated Short {clip_id}: {yt_url}")
         return
-
-    raise RuntimeError("Could not download/render any of the top 4 Ready candidates.")
 
 
 if __name__ == "__main__":
