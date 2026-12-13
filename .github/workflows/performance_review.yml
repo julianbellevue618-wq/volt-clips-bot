@@ -1,0 +1,30 @@
+name: Volt Clips — Performance review
+on:
+  schedule:
+    - cron: '0 15 * * 1'
+  workflow_dispatch:
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'google-api-python-client>=2.120.0' 'google-auth>=2.28.0'
+      - name: Analyze queue-linked YouTube uploads
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          SPREADSHEET_ID: '1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo'
+          TARGET_CHANNEL_ID: 'UCfo97L77951NionDDDr5ULg'
+        run: python .github/workflows/performance_report.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-review
+          path: performance-report.md
+          retention-days: 90

@@ -490,6 +490,12 @@ def main() -> None:
         if r[4].strip():
             existing_urls.add(r[4].strip())
 
+    # Avoid repeating slow platform searches on every upload when the queue is full.
+    # Manual force-research still refreshes radar and hunts winners.
+    if ready_count >= MIN_READY_ROWS and not FORCE_REFILL:
+        print(f"Queue has {ready_count} Ready clips; skipping research to start rendering sooner.")
+        return
+
     # 1. Check Volt Clips' own performance & auto-clone 2.5x+ winners!
     own_vids = fetch_own_channel_videos(TARGET_CHANNEL_ID)
     winner_clones = hunt_winner_clone_clips(own_vids, rules[0]["game"], existing_urls)

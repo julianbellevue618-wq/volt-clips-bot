@@ -1263,6 +1263,18 @@ def upload_short_to_youtube(
     return vid_id, f"https://www.youtube.com/shorts/{vid_id}"
 
 
+def report_blocked_campaign(sheets, campaign: Dict, message: str) -> None:
+    """Record the actionable blocker and fail the run rather than reporting success."""
+    print(f"  {message}")
+    sheets.spreadsheets().values().update(
+        spreadsheetId=SPREADSHEET_ID,
+        range=f"{CAMPAIGN_TAB}!J{campaign['sheet_row']}",
+        valueInputOption="USER_ENTERED",
+        body={"values": [[message]]},
+    ).execute()
+    raise RuntimeError(f"Campaign '{campaign['name']}' blocked: {message}")
+
+
 def main() -> None:
     print(f"=== Volt Clips V2.6 Engine (Mode: {RUN_MODE}) ===")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -1292,8 +1304,7 @@ def main() -> None:
             ready_candidates.append((idx, r))
 
     if not ready_candidates:
-        print("No Ready rows in Clips_Queue right now.")
-        return
+        raise RuntimeError("No Ready rows with a source in Clips_Queue; no Short was posted.")
 
     camp_dir = WORK_DIR / "campaign_assets"
     camp_dir.mkdir(parents=True, exist_ok=True)
@@ -1321,28 +1332,14 @@ def main() -> None:
                 wm_path, wm_id = resolve_campaign_asset(drive, camp["watermark_ref"], "watermark", camp_dir)
                 if wm_path is None:
                     msg = "⚠️ Waiting: Paste Watermark file link in Col E (or drop file in linked Drive folder)"
-                    print(f"  {msg}")
-                    sheets.spreadsheets().values().update(
-                        spreadsheetId=SPREADSHEET_ID,
-                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[msg]]},
-                    ).execute()
-                    return
+                    report_blocked_campaign(sheets, camp, msg)
             if camp["promo_ref"]:
                 promo_path, _ = resolve_campaign_asset(
                     drive, camp["promo_ref"], "promo", camp_dir, exclude_drive_id=wm_id
                 )
                 if promo_path is None:
                     msg = "⚠️ Waiting: Paste Ending Promo Video link in Col F (or drop MP4 in linked Drive folder)"
-                    print(f"  {msg}")
-                    sheets.spreadsheets().values().update(
-                        spreadsheetId=SPREADSHEET_ID,
-                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[msg]]},
-                    ).execute()
-                    return
+                    report_blocked_campaign(sheets, camp, msg)
 
         final_mp4 = OUT_DIR / f"{clip_id}_final.mp4"
         raw_mp4 = WORK_DIR / f"{clip_id}_raw.mp4"
@@ -1395,6 +1392,8 @@ def main() -> None:
 
         print(f"SUCCESS! Uploaded AI-Narrated Short {clip_id}: {yt_url}")
         return
+
+    raise RuntimeError("No Short was posted: all attempted sources or renders failed. Check the preceding logs.")
 
 
 if __name__ == "__main__":
