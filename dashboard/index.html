@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Volt Clips | Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <a href="#overview" class="brand"><span class="brand-icon">ϟ</span><span>volt<span class="brand-muted">clips</span><small>CREATOR STUDIO</small></span></a>
+    <div class="nav-label">WORKSPACE</div>
+    <nav><a class="nav-item active" href="#overview"><span>▦</span> Overview</a><a class="nav-item" href="#pipeline"><span>▤</span> Content pipeline</a><a class="nav-item" href="#schedule"><span>◷</span> Schedule</a><a class="nav-item" href="#campaigns"><span>◈</span> Campaigns</a></nav>
+    <div class="sidebar-bottom"><div class="help-icon">✳</div><strong>Built for the highlights.</strong><p>Your gaming content workflow, all in one place.</p><span>VOLT CLIPS · V2.6</span></div>
+  </aside>
+  <main id="overview">
+    <header><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="header-right"><span class="demo-pill"><i></i> Preview mode</span><div class="avatar">VC</div></div></header>
+    <div class="content">
+      <div class="notice"><span>✦</span> <div><strong>Welcome to your dashboard preview.</strong> This page shows how your workflow fits together. Live data and controls aren’t connected yet.</div></div>
+      <section class="intro"><div><div class="eyebrow"><span></span> YOUR CREATOR COMMAND CENTER</div><h1>Good to see you<span>.</span></h1><p>Here’s a look at your content operation, from discovery to upload.</p></div><a class="button" href="https://github.com/julianbellevue618-wq/volt-clips-bot/actions" target="_blank" rel="noopener">Open GitHub Actions <span>↗</span></a></section>
+      <section class="metrics" aria-label="Workflow summary">
+        <article class="metric"><div class="metric-top"><span>DISCOVERY</span><b class="icon purple">⌁</b></div><strong>Viral finder</strong><p>Searches for gaming highlights</p><div class="metric-foot"><i></i> Twitch, Kick & YouTube</div></article>
+        <article class="metric"><div class="metric-top"><span>CONTENT QUEUE</span><b class="icon blue">▤</b></div><strong>Google Sheets</strong><p>Where selected clips are queued</p><div class="metric-foot"><i></i> Shared workflow</div></article>
+        <article class="metric"><div class="metric-top"><span>PRODUCTION</span><b class="icon orange">✧</b></div><strong>Clipper bot</strong><p>Edits and packages your clips</p><div class="metric-foot"><i></i> Shorts & compilations</div></article>
+        <article class="metric"><div class="metric-top"><span>PUBLISHING</span><b class="icon green">↗</b></div><strong>YouTube</strong><p>Scheduled video uploads</p><div class="metric-foot"><i></i> Via GitHub Actions</div></article>
+      </section>
+      <div class="section-heading" id="pipeline"><div><div class="eyebrow muted">THE BIG PICTURE</div><h2>Your content pipeline</h2><p>From a great gaming moment to your next upload.</p></div><span class="outline-pill">WORKFLOW OVERVIEW</span></div>
+      <section class="pipeline"><article><div class="step-top"><span class="step-icon purple">⌁</span><span class="step-number">01</span></div><h3>Find the moments</h3><p>The viral finder searches platforms for gaming clips and logs its discoveries.</p><span class="tag">VIRAL FINDER</span></article><div class="connector">→</div><article><div class="step-top"><span class="step-icon blue">▤</span><span class="step-number">02</span></div><h3>Build the queue</h3><p>Selected clips and suggested packaging are added to your Google Sheet.</p><span class="tag">GOOGLE SHEETS</span></article><div class="connector">→</div><article><div class="step-top"><span class="step-icon orange">✧</span><span class="step-number">03</span></div><h3>Make the magic</h3><p>The clipper edits footage with narration, captions, and campaign assets.</p><span class="tag">CLIPPER BOT</span></article><div class="connector">→</div><article><div class="step-top"><span class="step-icon green">↗</span><span class="step-number">04</span></div><h3>Hit publish</h3><p>Finished videos are uploaded to YouTube through the scheduled workflow.</p><span class="tag">YOUTUBE</span></article></section>
+      <div class="lower"><section class="panel" id="schedule"><div class="panel-header"><div><div class="eyebrow muted">ON THE CALENDAR</div><h2>Publishing schedule</h2></div><span class="panel-icon">◷</span></div><p class="panel-description">Configured GitHub Actions schedule</p><div class="schedule-row"><div class="schedule-icon purple">▶</div><div><strong>Daily Shorts</strong><small>Two scheduled runs every day</small></div><span>19:30 & 23:30 UTC</span></div><div class="schedule-row"><div class="schedule-icon orange">▰</div><div><strong>Weekly compilation</strong><small>One scheduled run every Sunday</small></div><span>21:00 UTC</span></div><div class="panel-note">ⓘ &nbsp;Times are shown in UTC and may shift in your local time.</div></section>
+      <section class="panel campaign" id="campaigns"><div class="panel-header"><div><div class="eyebrow muted">YOUR CONTROL CENTER</div><h2>Campaign switchboard</h2></div><span class="panel-icon">◈</span></div><p class="panel-description">Manage campaign details in your Google Sheet.</p><div class="campaign-items"><div><span>✳</span><div><strong>Campaign status</strong><small>Turn campaigns on or off</small></div></div><div><span>✳</span><div><strong>Brand assets</strong><small>Set watermarks and promo videos</small></div></div><div><span>✳</span><div><strong>Caption tags</strong><small>Add required campaign tags</small></div></div></div><a class="sheet-link" href="https://docs.google.com/spreadsheets/d/1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo/edit" target="_blank" rel="noopener">Open campaign sheet <span>↗</span></a></section></div>
+      <footer><span>© Volt Clips <b>✳</b> Made for moments worth sharing.</span><span>YOUR CONTENT. ON AUTOPILOT.</span></footer>
+    </div>
+  </main>
+</div>
+<script src="script.js"></script>
+</body></html>
