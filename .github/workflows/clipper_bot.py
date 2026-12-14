@@ -21,6 +21,7 @@ import random
 import re
 import shutil
 import subprocess
+import time
 import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -43,6 +44,7 @@ CAMPAIGN_TAB = os.environ.get("CAMPAIGN_TAB", "Paid_Bounties_Tracker")
 TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
 DRIVE_CAMPAIGN_FOLDER_ID = os.environ.get("DRIVE_CAMPAIGN_FOLDER_ID", "1ZZwdIr4FcY0_tpuF0NFlkNVPY6xOriF6").strip()
 RUN_MODE = os.environ.get("RUN_MODE", "short").strip().lower()
+TIMING_ONLY = os.environ.get("TIMING_ONLY", "false").strip().lower() == "true"
 
 YOUTUBE_PRIVACY = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
 if YOUTUBE_PRIVACY not in ("public", "unlisted", "private"):
@@ -648,6 +650,10 @@ def build_hook_sentence(creator: str, game: str, seed_num: int) -> str:
     return tpl.format(creator=clean_creator, game=clean_game)
 
 
+def log_timing(stage: str, started_at: float) -> None:
+    print(f"  [Timing] {stage}: {time.perf_counter() - started_at:.1f}s")
+
+
 def generate_combined_ass_subtitles(
     video_path: Path,
     ass_path: Path,
@@ -659,10 +665,12 @@ def generate_combined_ass_subtitles(
     total_dur: float,
 ) -> None:
     wav_path = WORK_DIR / "speech_16k.wav"
+    audio_extract_started = time.perf_counter()
     subprocess.run(
         ["ffmpeg", "-y", "-i", str(video_path), "-vn", "-ac", "1", "-ar", "16000", str(wav_path)],
         capture_output=True, timeout=45,
     )
+    log_timing("caption audio extraction", audio_extract_started)
 
     words_timed: List[Tuple[float, float, str]] = []
     hook_words = [w.upper() for w in hook_text.split() if w.strip()]
@@ -673,6 +681,7 @@ def generate_combined_ass_subtitles(
             words_timed.append((i * step, (i + 1) * step, hw))
 
     if wav_path.exists() and wav_path.stat().st_size > 4000:
+        whisper_started = time.perf_counter()
         try:
             model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
             segments, _ = model.transcribe(str(wav_path), word_timestamps=True, vad_filter=True)
@@ -683,6 +692,8 @@ def generate_combined_ass_subtitles(
                         words_timed.append((float(w.start) + hook_dur, float(w.end) + hook_dur, clean))
         except Exception as exc:
             print(f"  [Whisper note]: {exc}")
+        finally:
+            log_timing("Whisper model + transcription", whisper_started)
 
     ass_lines = [
         "[Script Info]",
@@ -820,16 +831,20 @@ def render_monetizable_short(
 
     hook_sentence = build_hook_sentence(creator_handle, game, seed_num)
     hook_mp3 = WORK_DIR / f"hook_{seed_num}.mp3"
+    tts_started = time.perf_counter()
     vo_dur = synthesize_tts_file(hook_sentence, hook_mp3, rate="+13%")
+    log_timing("narration synthesis", tts_started)
     hook_dur = round(min(3.6, max(2.1, vo_dur + 0.16)), 2)
     src_slice = round(min(max(0.8, dur * 0.4), hook_dur * 0.55), 2)
     slow_factor = round(hook_dur / max(0.5, src_slice), 2)
     gta_total_dur = dur + hook_dur
 
     ass_path = WORK_DIR / f"captions_{seed_num}.ass"
+    captions_started = time.perf_counter()
     generate_combined_ass_subtitles(
         raw_mp4, ass_path, font_family, hook_sentence, hook_dur, hook_banner, creator_handle, gta_total_dur
     )
+    log_timing("caption generation total", captions_started)
 
     face_box = detect_corner_facecam(raw_mp4, w, h)
     ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
@@ -912,7 +927,11 @@ def render_monetizable_short(
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(final_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    ffmpeg_started = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    finally:
+        log_timing("FFmpeg final render", ffmpeg_started)
     if proc.returncode != 0 or not final_mp4.exists() or final_mp4.stat().st_size < 100_000:
         print(f"  [FFmpeg Short render error]: {proc.stderr[-500:]}")
         return False
@@ -1264,14 +1283,16 @@ def upload_short_to_youtube(
 
 
 def main() -> None:
-    print(f"=== Volt Clips V2.6 Engine (Mode: {RUN_MODE}) ===")
+    print(f"=== Volt Clips V2.6 Engine (Mode: {RUN_MODE}; timing-only: {TIMING_ONLY}) ===")
+    if TIMING_ONLY and RUN_MODE != "short":
+        raise RuntimeError("TIMING_ONLY is only safe for short mode; choose 'short' in workflow inputs.")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     ws_creds = build_creds(os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip(), WORKSPACE_SCOPES)
     sheets = build("sheets", "v4", credentials=ws_creds, cache_discovery=False)
     drive = build("drive", "v3", credentials=ws_creds, cache_discovery=False)
-    yt = get_verified_youtube_client()
+    yt = None if TIMING_ONLY else get_verified_youtube_client()
 
     if RUN_MODE == "compilation":
         run_sunday_compilation(sheets, drive, yt)
@@ -1298,7 +1319,8 @@ def main() -> None:
     camp_dir = WORK_DIR / "campaign_assets"
     camp_dir.mkdir(parents=True, exist_ok=True)
 
-    for sheet_row_num, row in ready_candidates[:4]:
+    candidate_limit = 1 if TIMING_ONLY else 4
+    for sheet_row_num, row in ready_candidates[:candidate_limit]:
         clip_id, _, game, _, src_url, _, creator, start_s, end_s, title, hook, custom_mp4, _, _, _ = row[:15]
         clip_id = clip_id.strip() or f"VC-CUSTOM-{sheet_row_num}"
         game = game.strip() or "GTA 6"
@@ -1322,12 +1344,13 @@ def main() -> None:
                 if wm_path is None:
                     msg = "⚠️ Waiting: Paste Watermark file link in Col E (or drop file in linked Drive folder)"
                     print(f"  {msg}")
-                    sheets.spreadsheets().values().update(
-                        spreadsheetId=SPREADSHEET_ID,
-                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[msg]]},
-                    ).execute()
+                    if not TIMING_ONLY:
+                        sheets.spreadsheets().values().update(
+                            spreadsheetId=SPREADSHEET_ID,
+                            range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
+                            valueInputOption="USER_ENTERED",
+                            body={"values": [[msg]]},
+                        ).execute()
                     return
             if camp["promo_ref"]:
                 promo_path, _ = resolve_campaign_asset(
@@ -1336,12 +1359,13 @@ def main() -> None:
                 if promo_path is None:
                     msg = "⚠️ Waiting: Paste Ending Promo Video link in Col F (or drop MP4 in linked Drive folder)"
                     print(f"  {msg}")
-                    sheets.spreadsheets().values().update(
-                        spreadsheetId=SPREADSHEET_ID,
-                        range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[msg]]},
-                    ).execute()
+                    if not TIMING_ONLY:
+                        sheets.spreadsheets().values().update(
+                            spreadsheetId=SPREADSHEET_ID,
+                            range=f"{CAMPAIGN_TAB}!J{camp['sheet_row']}",
+                            valueInputOption="USER_ENTERED",
+                            body={"values": [[msg]]},
+                        ).execute()
                     return
 
         final_mp4 = OUT_DIR / f"{clip_id}_final.mp4"
@@ -1349,7 +1373,13 @@ def main() -> None:
         s_sec = int(re.sub(r"[^\d]", "", start_s) or "0")
         e_sec = int(re.sub(r"[^\d]", "", end_s) or "34")
 
-        if not download_source_clip(effective_src, s_sec, e_sec, raw_mp4, drive_svc=drive):
+        download_started = time.perf_counter()
+        source_ready = download_source_clip(effective_src, s_sec, e_sec, raw_mp4, drive_svc=drive)
+        log_timing("source download", download_started)
+        if not source_ready:
+            if TIMING_ONLY:
+                print("TIMING_ONLY: Source download failed; queue was left unchanged.")
+                return
             sheets.spreadsheets().values().update(
                 spreadsheetId=SPREADSHEET_ID,
                 range=f"{QUEUE_TAB}!B{sheet_row_num}",
@@ -1358,20 +1388,31 @@ def main() -> None:
             ).execute()
             continue
 
-        if not render_monetizable_short(
+        render_started = time.perf_counter()
+        render_ok = render_monetizable_short(
             raw_mp4, final_mp4, hook, creator, game, sheet_row_num,
             watermark_path=wm_path, promo_end_path=promo_path, wm_position=wm_pos,
-        ):
+        )
+        log_timing("render total", render_started)
+        if not render_ok:
             continue
+        if TIMING_ONLY:
+            print(f"TIMING_ONLY complete: {final_mp4.name}; no upload or Google Sheets changes made.")
+            return
 
+        upload_started = time.perf_counter()
         vid_id, yt_url = upload_short_to_youtube(
             yt, final_mp4, title, game, creator, effective_src,
             active_campaign=camp, inactive_tokens=inactive_tokens,
         )
+        log_timing("YouTube upload", upload_started)
+        comment_started = time.perf_counter()
         post_first_debate_comment(yt, vid_id, game)
+        log_timing("first comment", comment_started)
 
         now_ct = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %I:%M %p CT")
         submit_link = (camp or {}).get("submit_url", "")
+        sheet_update_started = time.perf_counter()
         sheets.spreadsheets().values().update(
             spreadsheetId=SPREADSHEET_ID,
             range=f"{QUEUE_TAB}!A{sheet_row_num}:B{sheet_row_num}",
@@ -1393,6 +1434,7 @@ def main() -> None:
                 body={"values": [[f"{yt_url} (Posted {now_ct})"]]},
             ).execute()
 
+        log_timing("Google Sheets status updates", sheet_update_started)
         print(f"SUCCESS! Uploaded AI-Narrated Short {clip_id}: {yt_url}")
         return
 

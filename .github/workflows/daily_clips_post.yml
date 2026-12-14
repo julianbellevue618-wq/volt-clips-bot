@@ -26,6 +26,10 @@ on:
         description: "Type 'true' to ONLY run Viral Finder & Winner Cloner without uploading"
         required: false
         default: "false"
+      timing_only:
+        description: "Type 'true' to render the first queued Short for timings only; skip discovery, upload, and Sheet changes"
+        required: false
+        default: "false"
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -60,6 +64,7 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install -r .github/workflows/requirements.txt; fi
 
       - name: Hunt 1M+ Hits, Clone 3x Channel Winners & Refill Google Sheet
+        if: ${{ github.event.inputs.timing_only != 'true' }}
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -83,5 +88,6 @@ jobs:
           DRIVE_MOTION_FOLDER_ID: ""
           YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}
           RUN_MODE: ${{ github.event.schedule == '0 21 * * 0' && 'compilation' || github.event.inputs.run_mode || 'short' }}
+          TIMING_ONLY: ${{ github.event.inputs.timing_only || 'false' }}
         run: |
           if [ -f clipper_bot.py ]; then python clipper_bot.py; else python .github/workflows/clipper_bot.py; fi
