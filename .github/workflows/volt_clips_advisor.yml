@@ -1,0 +1,45 @@
+name: Volt Clips — Competitor Scout & Channel Coach
+
+on:
+  schedule:
+    - cron: "0 15 * * 1" # Weekly Monday; analytics reporting may lag by about two days.
+  workflow_dispatch:
+    inputs:
+      rollback_action_id:
+        description: "Optional Advisor_Audit Action_ID to restore its queue snapshot"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  advise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install advisor dependencies
+        run: python -m pip install --upgrade google-api-python-client google-auth yt-dlp
+
+      - name: Run advisors and guarded queue optimizer
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
+          TARGET_CHANNEL_ID: "UCHRNZf2z_TCk_Q5R7xiYw6A"
+          SCOUT_CHANNEL: "https://www.youtube.com/@RedArcade"
+          ROLLBACK_ACTION_ID: ${{ github.event.inputs.rollback_action_id || '' }}
+        run: python .github/workflows/volt_clips_advisor.py
