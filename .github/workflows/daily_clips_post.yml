@@ -70,7 +70,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
-          TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
+          TARGET_CHANNEL_ID: "UCHRNZf2z_TCk_Q5R7xiYw6A"
           FORCE_REFILL: ${{ github.event.inputs.force_research_now || 'false' }}
         run: |
           if [ -f viral_finder.py ]; then python viral_finder.py; else python .github/workflows/viral_finder.py; fi
@@ -83,7 +83,7 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           SPREADSHEET_ID: "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo"
-          TARGET_CHANNEL_ID: "UCfo97L77951NionDDDr5ULg"
+          TARGET_CHANNEL_ID: "UCHRNZf2z_TCk_Q5R7xiYw6A"
           DRIVE_CAMPAIGN_FOLDER_ID: "1ZZwdIr4FcY0_tpuF0NFlkNVPY6xOriF6"
           DRIVE_MOTION_FOLDER_ID: ""
           YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_override || 'public' }}

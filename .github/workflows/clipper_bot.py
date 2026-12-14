@@ -41,7 +41,7 @@ SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oy
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
 CAMPAIGN_TAB = os.environ.get("CAMPAIGN_TAB", "Paid_Bounties_Tracker")
-TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
+TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCHRNZf2z_TCk_Q5R7xiYw6A").strip()
 DRIVE_CAMPAIGN_FOLDER_ID = os.environ.get("DRIVE_CAMPAIGN_FOLDER_ID", "1ZZwdIr4FcY0_tpuF0NFlkNVPY6xOriF6").strip()
 RUN_MODE = os.environ.get("RUN_MODE", "short").strip().lower()
 TIMING_ONLY = os.environ.get("TIMING_ONLY", "false").strip().lower() == "true"
