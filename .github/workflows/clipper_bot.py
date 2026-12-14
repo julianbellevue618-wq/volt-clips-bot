@@ -118,9 +118,17 @@ def build_creds(refresh_token: str, scopes: List[str]) -> Credentials:
 
 
 def get_verified_youtube_client():
-    yt_rtok = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip() or os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip()
+    yt_rtok = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
     cid = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
     csec = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    if not (yt_rtok and cid and csec):
+        raise RuntimeError(
+            "SAFETY LOCK: YOUTUBE_REFRESH_TOKEN, GOOGLE_CLIENT_ID, and "
+            "GOOGLE_CLIENT_SECRET are required; refusing to upload."
+        )
+    if not TARGET_CHANNEL_ID:
+        raise RuntimeError("SAFETY LOCK: TARGET_CHANNEL_ID is empty; refusing to upload.")
+
     creds = Credentials(
         token=None,
         refresh_token=yt_rtok,
@@ -133,20 +141,26 @@ def get_verified_youtube_client():
 
     try:
         ch_resp = yt.channels().list(part="snippet", mine=True).execute()
-        items = ch_resp.get("items") or []
-        if items:
-            actual_id = items[0]["id"]
-            actual_title = items[0]["snippet"]["title"]
-            print(f"Authenticated YouTube channel: '{actual_title}' ({actual_id})")
-            if TARGET_CHANNEL_ID and actual_id != TARGET_CHANNEL_ID:
-                raise RuntimeError(
-                    f"SAFETY LOCK TRIGGERED: Token belongs to '{actual_title}' ({actual_id}), "
-                    f"NOT Volt Clips ({TARGET_CHANNEL_ID})!"
-                )
-    except RuntimeError:
-        raise
     except Exception as exc:
-        print(f"  [Channel check note]: {exc}")
+        raise RuntimeError(
+            "SAFETY LOCK: Could not verify the authenticated YouTube channel; refusing to upload."
+        ) from exc
+
+    items = ch_resp.get("items") or []
+    if len(items) != 1:
+        raise RuntimeError(
+            f"SAFETY LOCK: Expected exactly one authenticated YouTube channel, found {len(items)}; "
+            "refusing to upload until the account is unambiguous."
+        )
+
+    actual_id = items[0].get("id", "")
+    actual_title = (items[0].get("snippet") or {}).get("title", "Unknown channel")
+    print(f"Authenticated YouTube channel: '{actual_title}' ({actual_id})")
+    if actual_id != TARGET_CHANNEL_ID:
+        raise RuntimeError(
+            f"SAFETY LOCK TRIGGERED: Token belongs to '{actual_title}' ({actual_id}), "
+            f"not the configured Volt Clips channel ({TARGET_CHANNEL_ID}); refusing to upload."
+        )
     return yt
 
 
