@@ -27,7 +27,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SPREADSHEET_ID = os.environ.get("SPREADSHEET_ID", "1qyNMw3qQIJvT8rZU4WJte3QDB1oyOPpSZ34vFEUbtvo")
-TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCfo97L77951NionDDDr5ULg").strip()
+TARGET_CHANNEL_ID = os.environ.get("TARGET_CHANNEL_ID", "UCHRNZf2z_TCk_Q5R7xiYw6A").strip()
 QUEUE_TAB = os.environ.get("QUEUE_TAB", "Clips_Queue")
 RULES_TAB = os.environ.get("RULES_TAB", "Games_And_Rules")
 RADAR_TAB = os.environ.get("RADAR_TAB", "Viral_Radar_Log")
