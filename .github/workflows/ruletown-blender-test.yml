@@ -1,0 +1,33 @@
+name: RuleTown - manual Blender rig test
+
+# Deliberately manual, with no schedule, secrets, Sheet access, or YouTube access.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render-test:
+    # Avoid consuming paid private-repository compute if the repo becomes private.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install free rendering tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends blender ffmpeg
+      - name: Render a short, silent animation on CPU
+        run: |
+          mkdir -p "$RUNNER_TEMP/ruletown-frames" "$RUNNER_TEMP/ruletown-output"
+          blender --background --threads 2 --python ruletown/blender_rig_test.py -- "$RUNNER_TEMP/ruletown-frames"
+          ffmpeg -hide_banner -loglevel error -y -framerate 6 -start_number 1 -i "$RUNNER_TEMP/ruletown-frames/frame_%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$RUNNER_TEMP/ruletown-output/ruletown-blender-rig-test.mp4"
+      - name: Save test video as a short-lived workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruletown-blender-rig-test
+          path: ${{ runner.temp }}/ruletown-output/ruletown-blender-rig-test.mp4
+          if-no-files-found: error
+          retention-days: 1
